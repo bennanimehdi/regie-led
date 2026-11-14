@@ -6,6 +6,7 @@ import { app, BrowserWindow, screen, session, desktopCapturer, shell, ipcMain, M
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import log from 'electron-log/main';
 import { startServer } from '../serve.js';
@@ -74,8 +75,27 @@ for (const [k, v] of GFX_MODES[gfxMode].sw) v == null ? app.commandLine.appendSw
 // Windows : décodage des vidéos par le processeur, sauf si l'utilisateur rallume celui de la carte graphique (menu Affichage).
 // Constaté sur un Lenovo LOQ + télé Haier en 2e écran : avec le décodage par la carte graphique, la sortie se figeait plusieurs
 // secondes sur la télé (la régie continuait, le Lecteur multimédia restait fluide) ; avec le décodage par le processeur, tout est fluide.
-const hwDecode = () => (process.platform === 'win32' ? settings.hwDecode === true : true);
-if (!hwDecode()) app.commandLine.appendSwitch('disable-accelerated-video-decode');
+// Mais sur un portable à puce Intel seule (HP i7-1165G7, 14/11), le processeur n'arrive pas à décoder une 4K + une 1440p : 24 i/s
+// et images perdues. Donc, tant que l'utilisateur n'a rien choisi : carte graphique si l'ordinateur n'a QUE des puces Intel,
+// processeur s'il a une carte NVIDIA ou AMD (cas du Lenovo LOQ). Les cartes vues sont mémorisées à chaque lancement
+// (settings.gpuVendors) ; au tout premier lancement on les lit dans Windows avant de démarrer.
+const GPU_INTEL = 0x8086, GPU_NVIDIA = 0x10de, GPU_AMD = 0x1002;
+function winGpuVendors() {
+  try {
+    const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).PNPDeviceID'], { timeout: 5000, encoding: 'utf8', windowsHide: true });
+    return [...out.matchAll(/VEN_([0-9A-F]{4})/gi)].map(m => parseInt(m[1], 16));
+  } catch { return null; }
+}
+if (process.platform === 'win32' && typeof settings.hwDecode !== 'boolean' && !Array.isArray(settings.gpuVendors)) {
+  const v = winGpuVendors(); if (v?.length) { settings.gpuVendors = v; saveSettings(); }
+}
+const hwDecodeAuto = () => {
+  const v = (settings.gpuVendors || []).filter(x => x === GPU_INTEL || x === GPU_NVIDIA || x === GPU_AMD);
+  return v.length > 0 && v.every(x => x === GPU_INTEL);
+};
+const hwDecode = () => (process.platform === 'win32' ? (typeof settings.hwDecode === 'boolean' ? settings.hwDecode : hwDecodeAuto()) : true);
+const hwDecodeNow = hwDecode();                              // ce qui s'applique pour ce lancement
+if (!hwDecodeNow) app.commandLine.appendSwitch('disable-accelerated-video-decode');
 // Windows : Chromium arrête de dessiner une fenêtre qu'il croit cachée par d'autres ; sur un 2e écran, ce calcul peut se tromper
 // et figer la sortie. La régie n'en a pas besoin : on le coupe.
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -200,7 +220,9 @@ ipcMain.handle('regie:metrics', () => {
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
     gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: (globalThis.navigator?.hardwareConcurrency) || 0,
-    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery };
+    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow,
+    // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
+    outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };
 });
 ipcMain.handle('regie:prefer-capture', (_e, want) => { preferCap = { ...(want || {}), until: Date.now() + 20000 }; installCapture(false); return true; });
 function preferredSource(sources) {
@@ -293,7 +315,7 @@ const ctx = {
     settings.hwDecode = !!on; saveSettings(); refreshMenu();
     log.info(`Décodage vidéo choisi : ${on ? 'carte graphique' : 'processeur'} (au prochain démarrage)`);
     const r = dialog.showMessageBoxSync(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
-      message: `Décodage des vidéos : ${on ? 'par la carte graphique' : 'par le processeur (recommandé sous Windows)'}`, detail: 'Il s\'applique au redémarrage de la Régie LED (le show est enregistré).' });
+      message: `Décodage des vidéos : ${on ? 'par la carte graphique' : 'par le processeur'}`, detail: 'Il s\'applique au redémarrage de la Régie LED (le show est enregistré).' });
     if (r === 0) { for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.relaunch(); app.quit(); }
   },
   outFs: () => outFsMode(),
@@ -320,7 +342,8 @@ ipcMain.handle('regie:machine-info', async () => {
   return { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, arch: process.arch,
     os: os.release(), cpuModel: os.cpus()[0]?.model || '', cores: os.cpus().length, ramGo: Math.round(os.totalmem() / 1073741824),
     displays: screen.getAllDisplays().map(d => ({ label: d.label, w: d.size.width, h: d.size.height, scale: d.scaleFactor, hz: d.displayFrequency, internal: d.internal, primary: d.id === screen.getPrimaryDisplay().id })),
-    gpu, gpuStatus: app.getGPUFeatureStatus?.(), settings: { gfx: settings.gfx, hwDecode: settings.hwDecode, outFs: settings.outFs } };
+    gpu, gpuStatus: app.getGPUFeatureStatus?.(), settings: { gfx: settings.gfx, hwDecode: settings.hwDecode, outFs: settings.outFs }, decodage: hwDecodeNow ? 'carte graphique' : 'processeur',
+    decodageChoisi: typeof settings.hwDecode === 'boolean' ? 'par l\'utilisateur' : 'automatique' };
 });
 
 app.on('second-instance', () => { if (regieWin) { if (regieWin.isMinimized()) regieWin.restore(); regieWin.focus(); } });
@@ -337,10 +360,12 @@ app.whenReady().then(async () => {
   try { srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 4410, trash, frontApp }); }
   catch (e) { log.warn(`Port 4410 indisponible (${e.code || e.message}) : port libre au hasard, les réglages du navigateur ne seront pas conservés.`); srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 0, trash, frontApp }); }
   log.info(`Régie LED ${app.getVersion()} — serveur ${srv.url} — shows : ${dataDir} — médias : ${mediaDir}`);
-  log.info(`Mode d'affichage : ${GFX_MODES[gfxMode].label} ; décodage vidéo : ${hwDecode() ? 'carte graphique' : 'processeur'} ; plein écran de la sortie : ${outFsMode() === 'borderless' ? 'fenêtre sans bordure' : 'plein écran du système'}`);
+  log.info(`Mode d'affichage : ${GFX_MODES[gfxMode].label} ; décodage vidéo : ${hwDecodeNow ? 'carte graphique' : 'processeur'}${typeof settings.hwDecode === 'boolean' ? '' : ' (automatique)'} ; plein écran de la sortie : ${outFsMode() === 'borderless' ? 'fenêtre sans bordure' : 'plein écran du système'}`);
   // Lu une fois le processus graphique prêt : lu ici directement, l'état affichait « disabled_software » alors que la carte était active.
   app.getGPUInfo('complete').then(info => {
     const g = app.getGPUFeatureStatus(), dev = (info.gpuDevice || []).find(d => d.active) || info.gpuDevice?.[0];
+    const vendors = (info.gpuDevice || []).map(d => d.vendorId).filter(Boolean);       // mémorisées pour le choix automatique du décodage
+    if (process.platform === 'win32' && vendors.length && String(vendors) !== String(settings.gpuVendors || [])) { settings.gpuVendors = vendors; saveSettings(); refreshMenu(); }
     log.info(`Carte graphique : ${dev ? `${dev.deviceString || dev.deviceId} (pilote ${dev.driverVersion || '?'})` : 'inconnue'} — décodage vidéo ${g.video_decode}, WebGL ${g.webgl}, composition ${g.gpu_compositing}`);
   }).catch(e => log.warn('Carte graphique : état illisible (' + e.message + ')'));
   if (rootMoved && settings.rootWarned !== userRoot) {             // prévenu une fois : les fichiers ne sont pas dans Documents

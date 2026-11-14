@@ -51,7 +51,7 @@ Ordinateur → sortie HDMI → processeur LED (Novastar, Colorlight…) → écr
 
 La fenêtre de sortie fait son propre rendu : si la régie est rechargée, l'écran LED garde son image.
 
-## Les trois onglets
+## Les onglets
 
 - **Régie** — médiathèque à gauche (le bouton « ＋ Importer ▾ » ouvre un menu : fichiers de l'ordinateur, capture d'une source, diaporama, fenêtre en direct, texte, horloge, compte à rebours, effet visuel), grille de clips au centre (une ligne = un calque, le calque du haut passe devant), conducteur et réglages à droite.
   Un clic sur un clip le lance avec un fondu. `▶ 1`, `▶ 2`… affichent une colonne **à la place du reste** : les calques sans clip
@@ -109,6 +109,27 @@ La fenêtre de sortie fait son propre rendu : si la régie est rechargée, l'éc
   la forme sélectionnée pour la tourner à la souris.
   **Mapping** : « Taille exacte depuis le pitch LED » (pitch mm + largeur/hauteur en m → pixels de la zone, mémorisés avec la zone) ;
   1 px de la composition = 1 px du processeur quand la sortie est à sa résolution, quel que soit le pitch ; flèches = 1 px.
+
+## Onglet Scène 3D : la vue réelle de tes écrans
+
+Chaque zone active du Mapping devient un écran posé dans l'espace, **à sa taille réelle** et avec **l'image en direct** (ce que
+la zone montre à l'antenne, mire comprise). Sert à voir le rendu d'une implantation (central + latéraux + bande…) et à le
+montrer au client ; **rien ici ne change ce qui part vers le mur**.
+
+- **Taille** : celle saisie dans Mapping (« Taille exacte depuis le pitch LED »), sinon pixels × pitch (3,9 mm par défaut) ;
+  modifiable dans le panneau (proportions gardées), « Reprendre la taille du mapping » pour revenir.
+- **Forme** : un écran en forme (losange, cercle, triangle, hexagone, forme libre) n'affiche que sa forme — pas de carré ni de
+  cadre autour, contour de sélection qui suit la forme, un seul pied sous sa pointe basse (masque 256 px tiré de `shapeGroups`).
+- **Position** (mètres) : gauche ↔ droite, bas de l'écran au-dessus du sol, avant ↔ arrière (+ = vers le public), angle
+  (+ = tourné vers la droite) et inclinaison (+ = haut penché vers le public). Au départ, les écrans sont collés comme dans la
+  composition (bas de l'image à 1 m du sol).
+- **⟷ Écarter les écrans** : sépare de 1 m les écrans d'une même rangée (ceux qui se chevauchent en hauteur), en gardant leur
+  ordre ; une bande seule à sa hauteur ne bouge pas. **⇋ Symétrique** place l'écran opposé en miroir (angle inverse).
+- Souris : glisser un écran = le déplacer au sol, Maj + glisser = le monter / descendre, glisser dans le vide = tourner autour,
+  clic droit ou Alt + glisser = décaler, molette = zoom. Caméras Public / 3/4 / Côté / Dessus, **⤓ Image** = capture PNG.
+- Code : `js/stage3d.js` (WebGL2 autonome ; l'image de chaque écran vient de `eng.present('zone')` du moteur de la régie,
+  recopiée en texture ≤ 512 px, seulement quand l'onglet est ouvert). Positions dans `show.stage3d.screens[zoneId]`
+  (`{x, y, z, rot, tilt, w?, h?}`, normalisées par `normalizeStage3d` dans `model.js`).
 
 ## Procédure pas à pas (exemple : un losange central + deux petits losanges)
 
@@ -409,9 +430,14 @@ et la même vidéo est fluide dans le Lecteur multimédia. La régie calcule bie
 coince. Pour trouver la bonne combinaison sur un PC donné, sans recompiler :
 
 - **Cause trouvée sur ce PC : le décodage des vidéos par la carte graphique.** Avec `--disable-accelerated-video-decode`
-  (décodage par le processeur), la sortie est fluide sur la télé. C'est donc le **réglage par défaut sous Windows** ; le menu
-  **Affichage → Décoder les vidéos avec la carte graphique** le rallume (redémarre la régie, réglage `hwDecode`). Le Mac garde le
-  décodage par la carte graphique.
+  (décodage par le processeur), la sortie est fluide sur la télé (Lenovo LOQ, carte NVIDIA).
+  Mais un portable à **puce Intel seule** (HP i7-1165G7) n'arrive pas à décoder une 4K + une 1440p au processeur (24 i/s, images
+  perdues). D'où le **choix automatique sous Windows** (tant que l'utilisateur n'a rien coché) : carte graphique si l'ordinateur
+  n'a que des puces Intel, processeur s'il a une carte NVIDIA ou AMD. Les cartes sont mémorisées dans `gpuVendors`
+  (`reglages-bureau.json`, lues dans Windows au premier lancement puis à chaque démarrage). Le menu
+  **Affichage → Décoder les vidéos avec la carte graphique** force l'un ou l'autre (redémarre la régie, réglage `hwDecode`).
+  Le Mac garde le décodage par la carte graphique. La Santé conseille ce menu quand la sortie perd des images en décodage
+  processeur, et signale un PC sur batterie ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
 
 - **Affichage → Mode d'affichage** (redémarre la régie) : Normal ; A = sans composition directe (`--disable-direct-composition`) ;
   B = moteur OpenGL (`--use-angle=gl`) ; C = sans synchronisation verticale (`--disable-gpu-vsync`). Réglage `gfx` de

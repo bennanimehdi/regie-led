@@ -223,6 +223,7 @@ export function normalizeShow(s) {
   show.slices = (Array.isArray(show.slices) ? show.slices : []).filter(z => z && z.src && Array.isArray(z.dst) && z.dst.length === 4)
     .map(z => ({ id: z.id || uid(), name: z.name || 'Zone', on: z.on !== false, custom: z.custom === true, ...(validQuad(z.quad) ? { quad: z.quad.map(p => [Math.round(+p[0]), Math.round(+p[1])]) } : {}), shape: z.shape in SHAPE_INDEX && (z.shape !== 'libre' || validPoly(z.poly)) ? z.shape : 'rect', ...(z.shape === 'libre' && validPoly(z.poly) ? { poly: z.poly.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)]), ...(Array.isArray(z.extra) && z.extra.some(validPoly) ? { extra: z.extra.filter(validPoly).map(g => g.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)])) } : {}) } : {}), src: { x: +z.src.x || 0, y: +z.src.y || 0, w: Math.max(1, +z.src.w || 1), h: Math.max(1, +z.src.h || 1), rot: +z.src.rot || 0 }, dst: z.dst.map(p => [+p[0] || 0, +p[1] || 0]), ...(+z.pitch > 0 ? { pitch: +z.pitch, pw: +z.pw || 0, ph: +z.ph || 0 } : {}) }));   // pitch/pw/ph : écran LED (mm, m, m) saisi dans Mapping
   if (!show.slices.length) show.slices.push(newSlice(show, 'Écran principal'));
+  show.stage3d = normalizeStage3d(show.stage3d, show.slices);
   return show;
 }
 
@@ -314,4 +315,17 @@ export function hexToRgb(hex) {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex || '');
   const n = m ? parseInt(m[1], 16) : 0xffffff;
   return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255];
+}
+
+/** Scène 3D (js/stage3d.js) : position en mètres de chaque zone ; on garde celles des zones qui existent encore. */
+const n0 = v => (Number.isFinite(+v) ? +v : 0);
+export function normalizeStage3d(st, slices) {
+  const ids = new Set((slices || []).map(z => z.id)), screens = {};
+  for (const [id, e] of Object.entries(st?.screens || {})) {
+    if (!ids.has(id) || !e || typeof e !== 'object') continue;
+    const o = { x: n0(e.x), y: Math.max(0, n0(e.y)), z: n0(e.z), rot: n0(e.rot), tilt: Math.max(-80, Math.min(80, n0(e.tilt))) };
+    if (+e.w > 0 && +e.h > 0) { o.w = +e.w; o.h = +e.h; }
+    screens[id] = o;
+  }
+  return { screens };
 }

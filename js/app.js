@@ -4,6 +4,7 @@
 import { Engine } from './engine.js';
 import * as M from './model.js';
 import { initMapping } from './mapping.js';
+import { initStage3d } from './stage3d.js';
 import { startSender } from './relay.js';
 import { docPageUrl } from './sources.js';
 import { Meter, meterCtx } from './meter.js';
@@ -2391,7 +2392,9 @@ function healthOf(o) {
   if (!outIsOpen(o.id) || !inf) return null;
   const h = inf.health || {}, hist = (healthHist[o.id] ||= []);
   hist.push(inf.fps || 0); if (hist.length > 300) hist.shift();
-  const ref = Math.max(30, [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.9)] || 60);      // fréquence habituelle de cet écran
+  let ref = Math.max(30, [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.9)] || 60);      // fréquence habituelle de cet écran
+  const hz = machine?.outHz?.[o.id] || 0;           // fréquence réelle de l'écran de sortie (application de bureau)
+  if (hz >= 20) ref = Math.min(ref, hz);            // un écran à 30 Hz ne montre que 30 images/s : ne pas en réclamer plus
   const why = [];
   let lvl = 'ok';
   const up = (l, msg) => { why.push(msg); if (l === 'bad' || lvl === 'ok') lvl = l; };
@@ -2400,7 +2403,10 @@ function healthOf(o) {
     if (inf.fps < ref * 0.6) up('bad', `${inf.fps} images/s au lieu de ${ref}`); else if (inf.fps < ref * 0.85) up('warn', `${inf.fps} images/s au lieu de ${ref}`);
     if (h.late >= 6) up('bad', `${h.late} saccades par seconde`); else if (h.late >= 2) up('warn', `${h.late} saccades par seconde`);
     if (h.dropped >= 10) up('bad', `${h.dropped} images de vidéo perdues par seconde`); else if (h.dropped >= 2) up('warn', `${h.dropped} images de vidéo perdues par seconde`);
+    if (lvl !== 'ok' && machine?.hwDecode === false && (h.dropped >= 2 || inf.fps < ref * 0.85))
+      why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
   }
+  if (hz >= 20 && hz < 50) up(lvl === 'ok' ? 'warn' : lvl, `écran de sortie réglé à ${hz} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`);
   if (h.heavy?.length) up(lvl === 'ok' ? 'warn' : lvl, 'vidéo plus grande que du 1080p : ' + h.heavy.join(', '));
   return { lvl, why, inf, h, ref };
 }
@@ -2414,6 +2420,7 @@ function healthMachineLevel() {
   const why = []; let lvl = 'ok';
   const up = (l, msg) => { why.push(msg); if (l === 'bad' || lvl === 'ok') lvl = l; };
   if (machine.thermal === 'critical') up('bad', 'ordinateur très chaud : il se bride'); else if (machine.thermal === 'serious') up('warn', 'ordinateur chaud : il commence à se brider');
+  if (machine.onBattery) up('warn', 'ordinateur sur batterie : il se bride pour économiser (branche le chargeur pendant le show)');
   if (machine.mem > 6000) up('bad', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`); else if (machine.mem > 3500) up('warn', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`);
   return { lvl, why };
 }
@@ -2489,7 +2496,7 @@ function jrSample() {
     const h = inf.health || {};
     outs[o.name || o.id] = { fps: inf.fps, late: h.late, drop: h.dropped, max: h.maxMs, vid: h.videos, heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
   }
-  const m = machine ? { cpu: machine.cpu, gpuCpu: machine.gpuCpu, mem: machine.mem, chaleur: machine.thermal, ...(machine.onBattery != null ? { surBatterie: machine.onBattery } : {}) } : {};
+  const m = machine ? { cpu: machine.cpu, gpuCpu: machine.gpuCpu, mem: machine.mem, chaleur: machine.thermal, ...(machine.onBattery != null ? { surBatterie: machine.onBattery } : {}), ...(machine.hwDecode != null ? { decodage: machine.hwDecode ? 'gpu' : 'cpu' } : {}), ...(machine.outHz ? { hz: machine.outHz } : {}) } : {};
   const b = jr.battery ? { batt: Math.round(jr.battery.level * 100), secteur: jr.battery.charging } : {};
   jrAdd('mesure', { outs, ...m, ...b, regie: regieFps, ...(document.visibilityState !== 'visible' ? { regieCachee: true } : {}), ...(document.hasFocus() ? {} : { autreAppli: true }), onglet: tab });
   const ls = jrLiveSummary();
@@ -3437,7 +3444,8 @@ function setTab(t) {
   if (drawing && t !== tab) cancelDraw();
   tab = t;
   for (const b of $$('#tabs [data-tab]')) b.classList.toggle('on', b.dataset.tab === t);
-  for (const v of ['regie', 'mapping', 'reglages', 'outputs']) $('#view-' + v).hidden = v !== t;
+  for (const v of ['regie', 'mapping', 'scene3d', 'reglages', 'outputs']) $('#view-' + v).hidden = v !== t;
+  if (t === 'scene3d') stage3d.render();
   if (t === 'outputs') renderOutputsView();
   if (t === 'mapping') mapping.render();
   if (t === 'reglages') { renderSettings(); loadStorage(); }
@@ -3781,12 +3789,12 @@ async function saveShowAs() {
 }
 function replaceShow(s) {
   show = s; live = M.emptyLive(); live.sceneId = show.sceneId; sel = null; clearAuto(); prep.layers = {}; prepCue = null;
-  zoneSel = null; drawing = null; zoneMulti.clear(); libSel.clear(); filterFiles();
+  zoneSel = null; drawing = null; zoneMulti.clear(); libSel.clear(); filterFiles(); stage3d?.reset();
   commit(); renderAll(); setTab(tab);
 }
 
 /* ---------- boucle d'affichage ---------- */
-let engLive = null;
+let engLive = null, stage3d = null;
 function drawView(view, cv, other, zone, out) {
   const eng = other || engLive;                      // moteur de la sortie par défaut, ou celui de l'aperçu
   if (!eng || !eng.cw) return;
@@ -3834,6 +3842,7 @@ function loop(t) {
       } else { drawView('comp', $('#preview')); if (engOut2) { engOut2.reset(); } }
     }
     else if (tab === 'mapping') mapping.frame();
+    else if (tab === 'scene3d') stage3d.frame(eng);
     else if (tab === 'outputs') drawOutputsView();
   }
   if (prepOn && engPrep) {
@@ -3874,7 +3883,7 @@ function loop(t) {
   }
 }
 
-function renderAll() { renderLib(); renderScenes(); renderGrid(); renderCues(); renderInspector(); updateTop(); renderShapeBar(); renderShapes(); if (tab === 'mapping') mapping?.render(); }
+function renderAll() { renderLib(); renderScenes(); renderGrid(); renderCues(); renderInspector(); updateTop(); renderShapeBar(); renderShapes(); if (tab === 'mapping') mapping?.render(); if (tab === 'scene3d') stage3d?.render(); }
 
 async function boot() {
   let data = null, readOk = false;
@@ -3922,6 +3931,7 @@ async function boot() {
     zoneSel: () => zoneSel, selectZone, syncQuad, toggleQuad, quadMove, quadCorner, zonePoint: M.zonePoint, shapeBar: () => { renderShapeBar(); if (drawing) renderDraw(); }, squarify,
     multi: id => zoneMulti.has(id), toggleMulti, snapOn: () => snapOn, snapMove, snapEdges, localGroups, setVertex, insertVertex, deleteVertex, afterEdit: () => { renderShapes(); },
   });
+  stage3d = initStage3d({ root: $('#view-scene3d'), show: () => show, commit, toast });
   await loadMedia();
   window.regieDesktop?.onUpdate?.(m => toast(m.text));                 // application de bureau : mise à jour disponible ou prête
   fetch('/api/version').then(r => r.json()).then(j => { appVersion = j.v || 0; }).catch(() => {});
