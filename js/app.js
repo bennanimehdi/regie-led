@@ -6,7 +6,7 @@ import * as M from './model.js';
 import { initMapping } from './mapping.js';
 import { initStage3d } from './stage3d.js';
 import { startSender } from './relay.js';
-import { docPageUrl } from './sources.js';
+import { docPageUrl, FRAME_ANIMS } from './sources.js';
 import { Meter, meterCtx } from './meter.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -1227,6 +1227,7 @@ function renderLib() {
         <button data-new="clock"><b>Horloge</b></button>
         <button data-new="countdown"><b>Compte à rebours</b></button>
         <button data-new="gen"><b>Effet visuel</b></button>
+        <button data-new="frames"><b>Cadres des écrans</b><small>Contours lumineux animés autour de chaque écran</small></button>
       </div></div></div>
     <div id="lib-selbar"></div>
     <div class="lib-list">${poolSec}${cams}<div class="lib-sec"><span>Fichiers</span></div>${media.length || pres.length || docList.length ? libSorted().map(x => (x.p ? presItem(x.p) : x.d ? docItem(x.d) : item(x.m))).join('') : `<p class="empty">${perShowFiles() ? 'La médiathèque de ce show est vide.' : 'Aucun média pour l\'instant.'}<br>Clique sur « Importer » ou glisse ici tes vidéos (mp4, mov, webm), tes images, ou un PowerPoint, Word, Excel ou PDF.${perShowFiles() && mediaAll.length + presAll.length + docAll.length ? '<br>« Importer → Fichiers déjà importés… » reprend un fichier déjà sur cet ordinateur.' : ''}</p>`}</div>
@@ -1416,6 +1417,7 @@ function bindLib() {
     if (nw === 'countdown') addToPool(M.newClip('text', { name: '', mode: 'countdown', size: 26 }));
     if (nw === 'camera') addToPool(M.newClip('camera'));
     if (nw === 'gen') addToPool(M.newClip('gen'));
+    if (nw === 'frames') { addToPool(M.newClip('gen', { name: 'Cadres des écrans', kind: 'cadres' })); toast('« Cadres des écrans » ajouté à la médiathèque : glisse-le sur le calque du haut, puis règle couleurs et animation à droite.'); }
     if (nw === 'screen') addToPool(M.newClip('screen'));
     const poolRen = e.target.closest('[data-ren-pool]')?.dataset.renPool, poolDel = e.target.closest('[data-del-pool]')?.dataset.delPool;
     if (poolRen) { const c = show.clips[poolRen]; const n = c && await askText('Nom de l\'élément', clipLabel(c), { max: 60 }); if (n && n.trim()) { c.name = n.trim().slice(0, 60); commit(); renderLib(); renderInspector(); } return; }
@@ -1952,8 +1954,22 @@ function clipInspector(c) {
     h += fSelect('clip', 'bg', 'Fond', c.bg, [['none', 'Transparent'], ['bar', 'Bandeau derrière le texte'], ['full', 'Fond plein']], true);
     if (c.bg !== 'none') h += fColor('clip', 'bgColor', 'Couleur du fond', c.bgColor) + fRange('clip', 'bgAlpha', 'Opacité du fond', c.bgAlpha, 0, 1, 0.01);
   }
-  if (c.type === 'gen') {
-    h += fSelect('clip', 'kind', 'Motif', c.kind, M.GENS);
+  if (c.type === 'gen' && c.kind === 'cadres') {
+    for (const [k, v] of Object.entries(M.FRAME_DEFAULT)) if (c[k] === undefined) c[k] = Array.isArray(v) ? [] : v;
+    const want = new Set(c.frameZones || []), on = show.slices.filter(z => z.on);
+    h += fSelect('clip', 'kind', 'Motif', c.kind, M.GENS, true);
+    h += fSelect('clip', 'frameAnim', 'Animation', c.frameAnim, FRAME_ANIMS, true);
+    h += fColor('clip', 'colorA', c.frameAnim === 'comete' ? 'Couleur de la tête' : 'Couleur', c.colorA);
+    if (['comete', 'degrade'].includes(c.frameAnim)) h += fColor('clip', 'colorB', c.frameAnim === 'comete' ? 'Couleur de la traîne' : 'Couleur 2', c.colorB);
+    h += fRange('clip', 'frameThick', 'Épaisseur (px)', c.frameThick, 1, 120, 1, 'num') + fRange('clip', 'frameGlow', 'Lueur (px)', c.frameGlow, 0, 120, 1, 'num');
+    h += fRange('clip', 'frameRound', 'Coins arrondis (px)', c.frameRound, 0, 300, 1, 'num') + fRange('clip', 'frameInset', 'Retrait du bord (px)', c.frameInset, 0, 200, 1, 'num');
+    if (c.frameAnim !== 'fixe') h += fRange('clip', 'speed', 'Vitesse', c.speed, 0, 4, 0.05, 'x');
+    if (['comete', 'pointilles'].includes(c.frameAnim)) h += fRange('clip', 'density', c.frameAnim === 'comete' ? 'Nombre de comètes' : 'Densité', c.density, 1, 6, 1, 'num');
+    if (c.frameAnim !== 'fixe') h += fCheck('clip', 'sync', 'Suivre le tempo (BPM)', c.sync);
+    h += `<h4>Écrans entourés</h4><div class="frame-zones">${on.map(z => `<label class="f chk"><input type="checkbox" data-frame-zone="${esc(z.id)}"${!want.size || want.has(z.id) ? ' checked' : ''}><span>${esc(z.name)}</span></label>`).join('')}</div>
+      <p class="note">Le cadre suit la forme de chaque écran (coins arrondis sur les écrans droits). Pose cet effet sur le calque du haut : il se dessine par-dessus les vidéos, le reste reste transparent.</p>`;
+  } else if (c.type === 'gen') {
+    h += fSelect('clip', 'kind', 'Motif', c.kind, M.GENS, true);
     h += fColor('clip', 'colorA', 'Couleur 1', c.colorA) + fColor('clip', 'colorB', 'Couleur 2', c.colorB);
     h += fCheck('clip', 'transp', 'Couleur 2 transparente', c.transp);
     h += fRange('clip', 'speed', 'Vitesse', c.speed, 0, 4, 0.05, 'x') + fRange('clip', 'density', 'Densité', c.density, 0.2, 4, 0.05, 'x');
@@ -2126,8 +2142,17 @@ function bindInspector() {
       o.hidden = o.hidden.filter(id => id !== l.id); if (!e.target.checked) o.hidden.push(l.id);
       commit(); renderGrid(); return;
     }
+    if (e.target.dataset.frameZone != null) {                                 // cadres : écrans entourés (tous cochés = liste vide = toutes les zones)
+      const c = sel?.kind === 'clip' && show.clips[sel.id]; if (!c) return;
+      const boxes = [...el.querySelectorAll('[data-frame-zone]')], ids = boxes.filter(x => x.checked).map(x => x.dataset.frameZone);
+      c.frameZones = ids.length === boxes.length ? [] : ids.length ? ids : ['-'];
+      commit(); return;
+    }
     const t = e.target, s = t.dataset.s, k = t.dataset.k;
     if (!s) return;
+    if (s === 'clip' && k === 'kind' && t.value === 'cadres') {               // passage en « Cadres » : réglages de départ
+      const c = show.clips[sel?.id]; if (c) { for (const [kk, v] of Object.entries(M.FRAME_DEFAULT)) c[kk] = Array.isArray(v) ? [] : v; if (/^Effet/.test(c.name)) c.name = 'Cadres des écrans'; commit(); }
+    }
     if (t.dataset.re) renderInspector();
     if (s === 'cue') renderCues();
     else if (s === 'layer' && (k === 'name' || k === 'zone')) { renderGrid(); renderCues(); }

@@ -110,13 +110,40 @@ La fenêtre de sortie fait son propre rendu : si la régie est rechargée, l'éc
   **Mapping** : « Taille exacte depuis le pitch LED » (pitch mm + largeur/hauteur en m → pixels de la zone, mémorisés avec la zone) ;
   1 px de la composition = 1 px du processeur quand la sortie est à sa résolution, quel que soit le pitch ; flèches = 1 px.
 
+## Cadres des écrans (contours lumineux animés)
+
+Médiathèque → Créer → **Cadres des écrans** (ou Effet visuel → Motif « Cadres des écrans »). À poser sur le **calque du haut** :
+l'effet dessine un contour lumineux autour de chaque zone, sur toute la composition, fond transparent (les vidéos restent
+dessous). Il suit la forme de l'écran (rectangle à coins arrondis, losange, cercle, triangle, hexagone, forme libre, coins libres).
+
+- Animation : fixe, respiration, comète qui tourne (nombre de comètes, couleur de tête / de traîne), arc-en-ciel, pointillés qui
+  défilent, flash au tempo, dégradé qui tourne ; vitesse et « suivre le tempo ».
+- Épaisseur, lueur, coins arrondis, retrait du bord (en px de la composition) ; **Écrans entourés** : cases par zone.
+- Code : `FRAG_FRAMES` (engine.js, distance signée boîte arrondie / polygone, 16 zones et 256 points au plus), `drawFrames` +
+  `FRAME_ANIMS` (sources.js), `FRAME_DEFAULT` (model.js). `zoneRect` renvoie null pour cet effet : jamais cadré dans une zone.
+
+## Mapping en mètres : la composition = le mur vu de face
+
+La **composition** est le rectangle qui entoure tous les écrans, vus du public (central, latéraux, jupe, morceaux éparpillés,
+vides compris). Un calque **sans zone** s'étale donc sur tous les écrans comme sur un seul ; un calque **par zone** donne un
+contenu propre à chaque écran ; les deux se combinent.
+
+- En haut de Mapping : **Composition … px = … × … m en P…** — la taille du mur en mètres, au pitch du mur (`show.pitch`,
+  pris du premier écran réglé par « Taille exacte », 3,9 par défaut). Saisir les mètres règle les pixels.
+- Chaque zone rectangulaire a aussi **X, Y, Largeur, Hauteur en mètres** (au pitch de la zone).
+- **La composition s'agrandit toute seule** quand un écran saisi en mètres ne tient pas (avant, la zone était rognée). Une
+  zone agrandie **pousse les zones collées** à sa droite (même hauteur) ou en dessous (même largeur) : elles restent collées
+  sans chevauchement (`resizeZone`, `growToFit` dans `mapping.js`).
+- Sortie verrouillée et composition ≠ sortie HDMI : avertissement (image étirée) + bouton **Sortie = composition**.
+
 ## Onglet Scène 3D : la vue réelle de tes écrans
 
 Chaque zone active du Mapping devient un écran posé dans l'espace, **à sa taille réelle** et avec **l'image en direct** (ce que
 la zone montre à l'antenne, mire comprise). Sert à voir le rendu d'une implantation (central + latéraux + bande…) et à le
 montrer au client ; **rien ici ne change ce qui part vers le mur**.
 
-- **Taille** : celle saisie dans Mapping (« Taille exacte depuis le pitch LED »), sinon pixels × pitch (3,9 mm par défaut) ;
+- **Taille** : pixels actuels de la zone × son pitch (celui de « Taille exacte depuis le pitch LED », sinon 3,9 mm) — jamais la
+  largeur saisie si la zone a été redimensionnée depuis (le panneau le signale) ;
   modifiable dans le panneau (proportions gardées), « Reprendre la taille du mapping » pour revenir.
 - **Forme** : un écran en forme (losange, cercle, triangle, hexagone, forme libre) n'affiche que sa forme — pas de carré ni de
   cadre autour, contour de sélection qui suit la forme, un seul pied sous sa pointe basse (masque 256 px tiré de `shapeGroups`).

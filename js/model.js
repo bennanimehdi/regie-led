@@ -25,9 +25,11 @@ export const FITS = [['cover', 'Remplir (rogner)'], ['contain', 'Ajuster (entier
 export const MIRRORS = [[0, 'Aucun'], [1, 'Gauche ↔ droite'], [2, 'Haut ↕ bas'], [3, 'Quatre coins'], [4, 'Kaléidoscope']];
 export const STROBES = [[0, 'Arrêté'], [1, '1 par temps'], [2, '2 par temps'], [4, '4 par temps'], [8, '8 par temps']];
 export const GENS = [
-  ['uni', 'Couleur unie'], ['degrade', 'Dégradé animé'], ['barres', 'Bandes verticales'], ['lignes', 'Bandes horizontales'],
+  ['cadres', 'Cadres des écrans (contours lumineux)'], ['uni', 'Couleur unie'], ['degrade', 'Dégradé animé'], ['barres', 'Bandes verticales'], ['lignes', 'Bandes horizontales'],
   ['plasma', 'Plasma'], ['tunnel', 'Cercles'], ['damier', 'Damier'], ['balayage', 'Balayage'], ['neige', 'Neige'], ['flash', 'Flash au tempo'],
 ];
+/** Réglages par défaut de l'effet « Cadres des écrans » (px de la composition ; frameZones vide = toutes les zones actives). */
+export const FRAME_DEFAULT = { frameAnim: 'comete', frameThick: 14, frameGlow: 22, frameRound: 28, frameInset: 4, frameZones: [], colorA: '#ffd36b', colorB: '#ff6a00', density: 1, speed: 1 };
 export const FONTS = ['Helvetica Neue', 'Arial', 'Arial Black', 'Avenir Next', 'Futura', 'Impact', 'Georgia', 'Didot', 'Baskerville',
   'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Courier New', 'Geeza Pro', 'Al Nile', 'Damascus', 'Baghdad'];
 
@@ -61,6 +63,7 @@ export function newClip(type, extra = {}) {
   if (type === 'doc') Object.assign(c, { name: 'Document', fit: 'contain', doc: '', pages: 0, page: 0 });   // document à pages ; page = page affichée (à partir de 0)
   if (type === 'screen') Object.assign(c, { name: 'Fenêtre en direct', fit: 'contain', ppt: '', volume: 1 });   // ppt : fichier PowerPoint piloté par la régie ; volume : son de la capture, s'il y en a un
   if (type === 'gen') Object.assign(c, { name: 'Effet', kind: 'plasma', colorA: '#ffb300', colorB: '#1a0033', transp: false, speed: 1, density: 1, sync: false });
+  if (type === 'gen' && extra?.kind === 'cadres') Object.assign(c, FRAME_DEFAULT, { frameZones: [] });
   return Object.assign(c, extra);
 }
 
@@ -224,6 +227,7 @@ export function normalizeShow(s) {
     .map(z => ({ id: z.id || uid(), name: z.name || 'Zone', on: z.on !== false, custom: z.custom === true, ...(validQuad(z.quad) ? { quad: z.quad.map(p => [Math.round(+p[0]), Math.round(+p[1])]) } : {}), shape: z.shape in SHAPE_INDEX && (z.shape !== 'libre' || validPoly(z.poly)) ? z.shape : 'rect', ...(z.shape === 'libre' && validPoly(z.poly) ? { poly: z.poly.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)]), ...(Array.isArray(z.extra) && z.extra.some(validPoly) ? { extra: z.extra.filter(validPoly).map(g => g.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)])) } : {}) } : {}), src: { x: +z.src.x || 0, y: +z.src.y || 0, w: Math.max(1, +z.src.w || 1), h: Math.max(1, +z.src.h || 1), rot: +z.src.rot || 0 }, dst: z.dst.map(p => [+p[0] || 0, +p[1] || 0]), ...(+z.pitch > 0 ? { pitch: +z.pitch, pw: +z.pw || 0, ph: +z.ph || 0 } : {}) }));   // pitch/pw/ph : écran LED (mm, m, m) saisi dans Mapping
   if (!show.slices.length) show.slices.push(newSlice(show, 'Écran principal'));
   show.stage3d = normalizeStage3d(show.stage3d, show.slices);
+  show.pitch = +show.pitch > 0 ? Math.min(40, +show.pitch) : 0;      // pitch du mur (mm) pour lire la composition en mètres ; 0 = pas encore choisi (3,9 affiché)
   return show;
 }
 

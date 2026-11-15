@@ -1,0 +1,83 @@
+# CLAUDE.md — Régie LED (Bennani Events)
+
+Guide pour Claude Code dans ce dépôt. **Règle n° 1 : ce fichier s'améliore à chaque session.** Dès qu'un point bloque,
+qu'une hypothèse se révèle fausse, qu'une vérification manque ou qu'une meilleure façon de faire apparaît, ajoute une ligne
+dans « Leçons apprises » (date, ce qui s'est passé, la règle à suivre désormais) — dans la même session, sans attendre
+qu'on le demande. Corrige ou supprime une leçon devenue fausse. Garde le fichier court : le détail fonctionnel est dans
+le README.
+
+## Le projet
+
+Logiciel de régie pour murs LED, « comme Resolume mais simplifié » : grille de clips (vidéos, images, textes, horloge,
+compte à rebours, caméra, fenêtre capturée, PowerPoint en direct, effets), conducteur, scènes, mapping en formes libres,
+sorties multiples, Scène 3D. Utilisateur : Mehdi (Bennani Events, Maroc), opérateur événementiel, pas développeur.
+Interface, commentaires et messages **en français**, ton simple et concret (il lit sur son téléphone, souvent en régie).
+
+- `serve.js` : serveur local sans dépendance (port 4400 en navigateur, 4410 dans l'app), API `/api/*`, `data/` et `media/`.
+- `index.html` + `js/app.js` (régie, ~4000 lignes, vanilla, DOM en chaînes HTML) ; `output.html` + `js/output.js` (sortie).
+- `js/engine.js` (WebGL2 : composition, calques, transitions, mapping, effets), `js/sources.js` (vidéos, textes, effets…),
+  `js/model.js` (modèle du show + `normalizeShow`, testé), `js/mapping.js` (onglet Mapping), `js/stage3d.js` (Scène 3D).
+- `electron/` : application de bureau (main.js : réglages, GPU, menus, mises à jour, journal), `tools/` : pilotes
+  PowerPoint/Office (AppleScript Mac, PowerShell Windows).
+- Régie et sortie communiquent par `BroadcastChannel('regie-led')` ; tout nouveau champ du show doit être normalisé dans
+  `normalizeShow` (sinon perdu ou cassé au rechargement), et la sortie ne doit dépendre que de ce qu'elle reçoit.
+
+## Commandes
+
+```bash
+npm test                      # tests du modèle (tests/model.test.js)
+node --check js/<fichier>.js  # syntaxe de chaque fichier modifié (pas de bundler, pas de lint)
+node serve.js [port]          # version navigateur, http://localhost:4400 (Chrome)
+npm run electron              # application de bureau sur le code du dossier
+```
+
+## Vérifier un changement (obligatoire avant de dire « c'est fait »)
+
+1. `node --check` sur chaque fichier touché + `npm test`.
+2. **Jamais sur les vraies données de Mehdi** : `data/` de ce dossier et `~/Documents/Régie LED/` sont réels. Tester sur une
+   **copie** dans le scratchpad (rsync du dossier sans `node_modules`, `media` copié, `data/show.json` adapté), servie sur un
+   port libre (4404…) via une entrée de `.claude/launch.json` du projet bennani-events-app, ouverte dans le navigateur intégré.
+   Recopier les fichiers modifiés dans la copie après chaque correction, puis recharger (`localStorage.removeItem('regieLed.state')`
+   si le show de la copie a été réécrit à la main).
+3. Exercer le vrai parcours (clic, glisser, saisie), lire la console, et **regarder** le rendu (capture / zoom) : un rendu
+   WebGL peut être faux sans aucune erreur.
+4. Mehdi peut cliquer dans le même onglet de test : vérifier l'état avant de conclure, et remettre la copie propre après.
+5. L'app installée sur le Mac (Régie LED ouverte) bloque un `npm run electron` (une seule instance) : ne pas la fermer.
+
+## Publier une bêta (seulement quand Mehdi le demande)
+
+Version dans `package.json` **et** `package-lock.json` (racine + `packages[""]`), commit (auteur `mbennani.events@gmail.com`,
+message « Bêta x.y.z-beta.N : … » + liste des nouveautés), `git tag vX.Y.Z-beta.N`, push de `main` puis du tag
+(réessayer le push du tag s'il échoue « missing necessary objects »), suivre le workflow « Publier une version »
+(`~/.local/bin/gh run watch`), vérifier la release (pré-version, 12 fichiers). Donner ensuite les liens directs.
+`gh` est dans `~/.local/bin/gh` (hors PATH).
+
+## Diagnostiquer un PC
+
+Mehdi envoie des **journaux** (`data/journaux/*.jsonl`, panneau Santé → « Enregistrer le journal ») et des vidéos par
+WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, écrans + Hz, réglages), puis les `mesure`
+(fps / late / drop par sortie, cpu, batterie) et les `video`/`sante`. Pour une vidéo : extraire des images avec AVFoundation
+(script Swift, ffmpeg absent du Mac) et faire une planche contact.
+
+## Leçons apprises
+
+- **2026-11-14 — Décodage vidéo Windows.** Forcer le décodage processeur (choisi pour le gel du Lenovo à carte NVIDIA)
+  ruinait un PC à puce Intel seule (HP : 24 i/s, images perdues). Règle : un réglage de compatibilité ne doit jamais
+  devenir le défaut pour toutes les machines ; décider selon le matériel détecté (`hwDecodeAuto`) et laisser le menu forcer.
+- **2026-11-14 — Fausses alertes Santé.** La cible d'images/s était déduite des mesures, sans regarder la fréquence de
+  l'écran (30 Hz) ; le PC était aussi sur batterie. Règle : interpréter une mesure avec son contexte matériel (Hz, batterie).
+- **2026-11-14 — Écrans en forme dans la 3D.** Une nouvelle vue doit respecter toutes les propriétés existantes des zones
+  (forme, coins libres, rotation) : le losange s'affichait dans son carré. Avant de livrer une vue, la tester avec une zone
+  de chaque forme.
+- **2026-11-15 — Écrans qui se chevauchent dans le même plan** (z-fighting → « carreaux »). Règle : en 3D, tout objet
+  coplanaire avec un autre reçoit un léger décalage déterministe.
+- **2026-11-15 — Une donnée saisie n'est pas la donnée actuelle.** La 3D lisait la largeur saisie (`z.pw`, 4 m) alors que la
+  zone avait été rétrécie depuis (894 px). Règle : toujours dériver des valeurs actuelles (pixels × pitch) et signaler
+  l'écart avec la saisie au lieu de la croire.
+- **2026-11-15 — Ne pas rogner en silence.** Le Mapping rognait une zone trop grande pour la composition ; Mehdi ne
+  comprenait plus ses tailles. Règle : agrandir le conteneur (composition) ou prévenir clairement, jamais réduire sans le dire.
+- **2026-11-15 — Expliquer le modèle avant les boutons.** Mehdi bloquait sur « qu'est-ce que la composition ». Règle : quand
+  il hésite, donner d'abord la règle simple (composition = le mur vu de face ; sortie HDMI = ce que le câble transporte),
+  avec ses chiffres à lui, puis seulement l'outil.
+- **2026-11-15 — Commandes shell avec `$$`.** Un script contenant `$$` (sélecteurs JS) a été refusé par le contrôle de
+  sécurité du shell. Règle : écrire les patchs Python/JS dans un fichier du scratchpad et l'exécuter, plutôt qu'en heredoc.

@@ -463,6 +463,9 @@ svg.drawing .zo-v, svg.drawing .zo-m { pointer-events: none; }
 .map-top label { color: var(--mut); display: flex; align-items: center; gap: 6px; }
 .map-top input[type=number] { width: 74px; background: var(--panel2); border: 1px solid var(--line2); border-radius: 6px; padding: 5px 7px; color: var(--txt); }
 .map-top .chk { color: var(--txt); cursor: pointer; }
+.map-top input.m { width: 64px; }
+.map-warn { flex-basis: 100%; margin: 0; color: #ffd27a; font-size: 12px; } .map-warn .btn { margin: 0 4px; }
+.quad4.zm { margin-top: 6px; }
 .map-out { margin-left: auto; font-size: 12px; color: var(--mut); } .map-out.warn { color: #ffd27a; }
 .map-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 300px; gap: 10px; min-height: 0; }
 .map-pane { min-width: 0; min-height: 0; display: flex; flex-direction: column; }

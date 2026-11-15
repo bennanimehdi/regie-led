@@ -22,6 +22,34 @@ export function initMapping(ctx) {
     return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
   }
 
+  /* Mètres ↔ pixels : le mur a un pitch (show.pitch, 3,9 mm par défaut) ; une zone réglée par « Taille exacte » garde le sien. */
+  const wallPitch = () => (show().pitch > 0 ? show().pitch : 3.9);
+  const zPitch = z => (z.pitch > 0 ? z.pitch : wallPitch());
+  const m2 = v => Math.round(v * 100) / 100;
+  /** Agrandit la composition pour que la zone y tienne entière (au lieu de la rétrécir). Renvoie true si elle a grandi. */
+  function growToFit(z) {
+    const c = show().comp, w0 = c.w, h0 = c.h;
+    c.w = Math.min(16384, Math.max(c.w, Math.round(z.src.x + z.src.w))); c.h = Math.min(16384, Math.max(c.h, Math.round(z.src.y + z.src.h)));
+    return c.w !== w0 || c.h !== h0;
+  }
+  /** Nouvelle taille d'une zone ; les zones collées à sa droite (même hauteur) ou en dessous (même largeur) se décalent d'autant,
+   *  pour rester collées sans chevauchement (central agrandi → latéral droit poussé). Puis la composition grandit si besoin. */
+  function resizeZone(z, w, h) {
+    const o = { ...z.src }, dW = w - o.w, dH = h - o.h, r = o.x + o.w, b = o.y + o.h, tol = 3;
+    const overlapY = a => a.y < b && a.y + a.h > o.y, overlapX = a => a.x < r && a.x + a.w > o.x;
+    z.src.w = w; z.src.h = h;
+    let grew = false;
+    for (const n of show().slices) {
+      if (n === z || zoneQuad(n)) continue;
+      let moved = false;
+      if (dW && n.src.x >= r - tol && overlapY(n.src)) { n.src.x = Math.max(0, n.src.x + dW); moved = true; }
+      if (dH && n.src.y >= b - tol && overlapX(n.src)) { n.src.y = Math.max(0, n.src.y + dH); moved = true; }
+      if (moved) { if (!n.custom) n.dst = aligned(n); grew = growToFit(n) || grew; }
+    }
+    return growToFit(z) || grew;
+  }
+  const grewMsg = () => { const c = show().comp, p = wallPitch(); return ` Composition agrandie à ${c.w} × ${c.h} px (${m2(c.w * p / 1000)} × ${m2(c.h * p / 1000)} m) pour que tout tienne.`; };
+
   /** Sélection partagée avec la barre « Formes » de la régie (ctx.selectZone) : on la suit, et on la prévient. */
   function pick(id) { selId = id; ctx.selectZone?.(id); }
   function render() {
@@ -32,11 +60,13 @@ export function initMapping(ctx) {
     root.innerHTML = `
       <div class="map-top">
         <label>Composition <input type="number" data-res="comp.w" min="16" max="16384" value="${s.comp.w}"> × <input type="number" data-res="comp.h" min="16" max="16384" value="${s.comp.h}"> px</label>
+        <label title="Le mur entier : le rectangle qui entoure tous tes écrans vus de face, en mètres. Pixels = mètres ÷ pitch.">= <input type="number" class="m" data-wm="w" step="0.01" min="0.1" value="${m2(s.comp.w * wallPitch() / 1000)}"> × <input type="number" class="m" data-wm="h" step="0.01" min="0.1" value="${m2(s.comp.h * wallPitch() / 1000)}"> m en P <input type="number" class="m" data-wpitch step="0.01" min="0.5" max="40" value="${wallPitch()}" list="pitches"></label>
         <label>Sortie HDMI <input type="number" data-res="output.w" min="16" max="16384" value="${s.output.w}"> × <input type="number" data-res="output.h" min="16" max="16384" value="${s.output.h}"> px</label>
         <label class="chk"><input type="checkbox" id="map-test"${ctx.live().test ? ' checked' : ''}> Mire de réglage</label>
         <label class="chk" title="Décoché (conseillé) : la sortie HDMI est exactement la composition. Coché : tu places toi-même chaque zone dans le signal, quand le processeur LED attend un écran à un autre endroit que dans ton image."><input type="checkbox" id="map-custom"${s.customOut ? ' checked' : ''}> Sortie personnalisée</label>
         ${s.customOut ? `<label class="chk" title="Décoché : tirer un coin redimensionne la zone sans la déformer. Coché : chaque coin bouge seul (écran en biais, trapèze)."><input type="checkbox" id="map-free"${free ? ' checked' : ''}> Coins libres</label>` : ''}
         <span class="map-out" id="map-out"></span>
+      ${!s.customOut && (s.comp.w !== s.output.w || s.comp.h !== s.output.h) ? `<p class="note keep map-warn">La composition (${s.comp.w} × ${s.comp.h}) n'a pas la taille de la sortie HDMI (${s.output.w} × ${s.output.h}) : l'image sera étirée sur le mur. Si ton processeur LED accepte cette taille, <button class="btn sm gold" data-act="out-eq">Sortie = composition</button> ; sinon coche « Sortie personnalisée » pour ranger les écrans dans le signal.</p>` : ''}
       </div>
       <div class="shapebar" data-shapebar="map"></div>
       <div class="map-body">
@@ -81,12 +111,14 @@ export function initMapping(ctx) {
         <div class="row"><button class="btn sm on" data-act="quad" title="Revenir à un rectangle (sa boîte englobante)">⬚ Coins libres</button></div>
         <p class="note">Coins libres : tire chaque coin (rond doré) dans la composition pour épouser un écran en biais ou en trapèze ; l'image de cette zone se déforme avec, et la sortie suit.</p>`
         : `<div class="quad4">${n('src.x', 'X', z.src.x)}${n('src.y', 'Y', z.src.y)}${n('src.w', 'Largeur', z.src.w)}${n('src.h', 'Hauteur', z.src.h)}</div>
+        <div class="quad4 zm">${['x', 'y', 'w', 'h'].map(k => `<label><span>${{ x: 'X', y: 'Y', w: 'Largeur', h: 'Hauteur' }[k]} (m)</span><input type="number" data-zm="${k}" step="0.01" min="0" value="${m2(z.src[k] * zPitch(z) / 1000)}"></label>`).join('')}</div>
+        <p class="note">En mètres (P${zPitch(z)}) : X = distance depuis le bord gauche du mur, Y = depuis le haut. Si la zone dépasse, la composition s'agrandit.</p>
         <div class="row rotrow"><label>Rotation de la découpe <input type="number" data-f="src.rot" step="1" value="${Math.round(z.src.rot || 0)}"> °</label>
           ${[0, 45, -45, 90].map(r => `<button class="btn sm${Math.round(z.src.rot || 0) === r ? ' on' : ''}" data-rot="${r}">${r}°</button>`).join('')}</div>
         <div class="row"><button class="btn sm" data-act="quad" title="Chaque coin se déplace seul : écran en biais, trapèze, perspective">⬚ Coins libres</button></div>`}
         <p class="note">${s.customOut ? 'Écran monté en losange : découpe un carré, tourne-le de 45° (ou −45° si la mire apparaît penchée dans l\'autre sens) et pose-le droit sur la sortie.' : 'La rotation penche le contenu de cette zone dans l\'image.'}</p>
         <details><summary>Taille exacte depuis le pitch LED</summary>
-          <div class="quad4"><label><span>Pitch (mm)</span><input type="number" data-pitch step="0.01" min="0.5" max="40" value="${z.pitch || 3.9}" list="pitches"></label><label><span>Largeur (m)</span><input type="number" data-pw step="0.01" min="0.1" value="${z.pw || ''}" placeholder="ex. 5"></label><label><span>Hauteur (m)</span><input type="number" data-ph step="0.01" min="0.1" value="${z.ph || ''}" placeholder="ex. 3"></label><label><span>&nbsp;</span><button class="btn sm gold" data-act="pitch">Appliquer</button></label></div>
+          <div class="quad4"><label><span>Pitch (mm)</span><input type="number" data-pitch step="0.01" min="0.5" max="40" value="${z.pitch || wallPitch()}" list="pitches"></label><label><span>Largeur (m)</span><input type="number" data-pw step="0.01" min="0.1" value="${z.pw || ''}" placeholder="ex. 5"></label><label><span>Hauteur (m)</span><input type="number" data-ph step="0.01" min="0.1" value="${z.ph || ''}" placeholder="ex. 3"></label><label><span>&nbsp;</span><button class="btn sm gold" data-act="pitch">Appliquer</button></label></div>
           <datalist id="pitches">${[1.5, 1.8, 1.9, 2.5, 2.6, 2.9, 3.9, 4.8, 5.9, 6.25, 8, 10].map(p => `<option value="${p}">`).join('')}</datalist>
           <p class="note keep" data-pitch-info>${z.pitch && z.pw && z.ph ? `${z.pw} m × ${z.ph} m en P${z.pitch} = ${Math.round(z.pw * 1000 / z.pitch)} × ${Math.round(z.ph * 1000 / z.pitch)} px` : 'Pixels = taille (mm) ÷ pitch. Ex. : 5 m × 3 m en P3,9 → 1282 × 769 px.'} Ces pixels sont ceux du processeur : avec la sortie réglée à sa résolution, 1 px ici = 1 px sur le mur, quel que soit le pitch. Flèches du clavier = 1 px.</p>
         </details>
@@ -293,7 +325,25 @@ export function initMapping(ctx) {
         const [a, b] = t.dataset.res.split('.');
         s[a][b] = clamp(Math.round(+t.value) || s[a][b], 16, 16384); t.value = s[a][b];
         for (const z of s.slices) clampSrc(z);
-        layout(); changed();
+        ctx.commit(); render();                                       // mètres du mur et avertissement de sortie à jour
+      }
+      if (t.dataset.wm || t.dataset.wpitch !== undefined) {
+        const v = +t.value;
+        if (!(v > 0)) { render(); return; }
+        if (t.dataset.wpitch !== undefined) s.pitch = clamp(v, 0.5, 40);
+        else { s.comp[t.dataset.wm] = clamp(Math.round(v * 1000 / wallPitch()), 16, 16384); for (const z of s.slices) clampSrc(z); }
+        ctx.commit(); render(); return;
+      }
+      if (t.dataset.zm) {
+        const z = cur(), v = +t.value; if (!z || !(v >= 0)) return;
+        const k = t.dataset.zm, px = Math.round(v * 1000 / zPitch(z));
+        if ((k === 'w' || k === 'h') && px < 1) return;
+        let grew;
+        if (k === 'w' || k === 'h') grew = resizeZone(z, k === 'w' ? px : z.src.w, k === 'h' ? px : z.src.h);
+        else { z.src[k] = px; grew = growToFit(z); }
+        if (!z.custom) z.dst = aligned(z);
+        if (grew) { ctx.toast(grewMsg().trim()); render(); ctx.commit(); ctx.shapeBar?.(); return; }
+        return changed();
       }
       if (t.id === 'map-test') { ctx.live().test = t.checked; ctx.commit(false); ctx.refresh(); }
       if (t.id === 'map-free') { free = t.checked; renderSide(); }
@@ -338,12 +388,14 @@ export function initMapping(ctx) {
         if (!(pitch > 0) || !(pw > 0) || !(ph > 0)) { ctx.toast('Indique le pitch (mm), la largeur et la hauteur (m) de l\'écran.', 'err'); return; }
         const w = Math.round(pw * 1000 / pitch), h = Math.round(ph * 1000 / pitch);
         z.pitch = pitch; z.pw = pw; z.ph = ph; delete z.quad;              // la taille exacte s'applique à un rectangle
-        z.src.w = Math.max(1, Math.min(w, s.comp.w)); z.src.h = Math.max(1, Math.min(h, s.comp.h));
-        z.src.x = Math.min(z.src.x, s.comp.w - z.src.w); z.src.y = Math.min(z.src.y, s.comp.h - z.src.h);
+        const grew = resizeZone(z, Math.max(1, w), Math.max(1, h));    // taille réelle gardée : voisins décalés, composition agrandie si besoin
+        if (!s.pitch) s.pitch = pitch;                                // premier écran réglé : son pitch devient celui du mur
         if (!z.custom) z.dst = aligned(z);
-        ctx.toast(`« ${z.name} » : ${w} × ${h} px (${pw} m × ${ph} m en P${pitch})` + (w > s.comp.w || h > s.comp.h ? ' — plus grand que la composition : agrandis-la en haut.' : '.'));
+        ctx.toast(`« ${z.name} » : ${w} × ${h} px (${pw} m × ${ph} m en P${pitch}).` + (grew ? grewMsg() : ''));
+        if (grew) { render(); ctx.commit(); ctx.shapeBar?.(); return; }
         return changed();
       }
+      if (act === 'out-eq') { s.output.w = s.comp.w; s.output.h = s.comp.h; for (const x of s.slices) if (!x.custom) x.dst = aligned(x); ctx.commit(); render(); return; }
       if (act === 'align') { z.dst = aligned(z); z.custom = false; return changed(); }
       if (!['fliph', 'flipv', 'rot', 'one'].includes(act)) return;
       z.custom = true;

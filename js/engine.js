@@ -160,6 +160,54 @@ void main(){
   o = vec4(col, a);
 }`;
 
+/* Effet « Cadres des écrans » : un contour lumineux autour de chaque zone, dessiné sur toute la composition (fond transparent,
+ * posé par-dessus les autres calques). Zones droites : rectangle à coins arrondis ; formes (losange, cercle…) et coins libres :
+ * polygone. Distances en pixels de la composition, donc épaisseur identique sur toutes les zones. */
+export const FRAME_MAX_Z = 16, FRAME_MAX_PTS = 256;
+const FRAG_FRAMES = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 o;
+uniform vec2 u_res; uniform int u_n, u_anim; uniform float u_t, u_beat, u_count, u_thick, u_glow, u_glowAmt, u_round, u_inset; uniform vec3 u_a, u_b;
+uniform int u_zt[${16}], u_zs[${16}], u_zc[${16}]; uniform vec2 u_zctr[${16}], u_zhalf[${16}]; uniform float u_zrot[${16}];
+uniform vec2 u_pts[${256}];
+float sdBox(vec2 q, vec2 h, float r){ r = min(r, min(h.x, h.y)); vec2 d = abs(q) - h + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
+float sdPoly(vec2 p, int s, int n){
+  vec2 v0 = u_pts[s]; float d = dot(p - v0, p - v0), sg = 1.;
+  for (int i = 0, j = n - 1; i < n; j = i, i++) {
+    vec2 vi = u_pts[s + i], vj = u_pts[s + j], e = vj - vi, w = p - vi, b = w - e*clamp(dot(w, e)/dot(e, e), 0., 1.);
+    d = min(d, dot(b, b));
+    bvec3 c = bvec3(p.y >= vi.y, p.y < vj.y, e.x*w.y > e.y*w.x);
+    if (all(c) || all(not(c))) sg = -sg;
+  }
+  return sg*sqrt(d);
+}
+vec3 hsv(float h){ return clamp(abs(mod(h*6. + vec3(0., 4., 2.), 6.) - 3.) - 1., 0., 1.); }
+void main(){
+  vec2 p = vec2(v_uv.x, 1. - v_uv.y)*u_res;           // pixels de la composition, y vers le bas
+  vec3 col = vec3(0.); float al = 0.;
+  for (int k = 0; k < u_n; k++) {
+    vec2 q = p - u_zctr[k]; float cr = cos(-u_zrot[k]), sr = sin(-u_zrot[k]);
+    vec2 lq = vec2(cr*q.x - sr*q.y, sr*q.x + cr*q.y);
+    float d = u_zt[k] == 0 ? sdBox(lq, u_zhalf[k], u_round) : sdPoly(p, u_zs[k], u_zc[k]);
+    float dd = abs(d + u_inset + u_thick*0.5), hw = u_thick*0.5;
+    float line = 1. - smoothstep(hw - 0.75, hw + 0.75, dd);
+    float glow = u_glowAmt*exp(-max(dd - hw, 0.)/max(u_glow, 0.5));
+    float a = clamp(line + glow, 0., 1.);
+    if (a < 0.002) continue;
+    float s = atan(lq.y, lq.x)/6.2831853 + 0.5;           // position le long du contour (0..1, sens horaire)
+    float I = 1.; vec3 c = u_a;
+    if (u_anim == 1) I = 0.25 + 0.75*(0.5 + 0.5*sin(u_t*3.1415927));
+    else if (u_anim == 2) { float f = fract(s*u_count - u_t*0.5); I = 0.1 + pow(f, 5.); c = mix(u_b, u_a, f); }
+    else if (u_anim == 3) c = hsv(fract(s + u_t*0.2));
+    else if (u_anim == 4) I = 0.12 + 0.88*smoothstep(0.42, 0.58, abs(fract(s*24.*u_count - u_t) - 0.5)*2.);
+    else if (u_anim == 5) I = 0.15 + 0.85*pow(1. - fract(u_beat), 3.);
+    else if (u_anim == 6) c = mix(u_a, u_b, 0.5 + 0.5*sin((s - u_t*0.25)*6.2831853));
+    a *= I;
+    if (a > al) { al = a; col = c; }
+  }
+  o = vec4(col, al);
+}`;
+
 const FULL_FRAME = { scale: 1, x: 0, y: 0, rot: 0 };
 const NO_FX = { bri: 1, con: 1, sat: 1, hue: 0, inv: 0, mirror: 0, pix: 0, rgb: 0, tint: '#ffffff', tintAmt: 0, strobe: 0, pulse: 0, zoom: 0, audio: 0 };
 
@@ -173,7 +221,7 @@ export class Engine {
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => location.reload());
     this.progs = {};
-    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN })) this.progs[name] = this.program(frag);
+    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES })) this.progs[name] = this.program(frag);
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer();
@@ -323,6 +371,7 @@ export class Engine {
 
   /** Zone cible d'un calque : rectangle de la composition (px) ou null pour toute l'image. */
   zoneRect(layer, clip) {
+    if (clip?.type === 'gen' && clip.kind === 'cadres') return null;     // les cadres se dessinent toujours sur toute la composition
     const id = clip?.zone === 'all' ? '' : (clip?.zone || layer.zone || '');
     const z = id && this.show.slices.find(x => x.id === id);
     if (!z) return null;

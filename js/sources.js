@@ -1,6 +1,6 @@
 /* Régie LED — sources d'image : chaque clip qui joue devient une texture WebGL mise à jour à chaque image.
  * Interface commune : { tex, w, h, ready, stretch, setClip(clip), start(t0), update(now, env), dispose() } */
-import { hexToRgb } from './model.js';
+import { hexToRgb, zoneQuad, shapeGroups, zonePoint } from './model.js';
 
 class Base {
   constructor(eng, clip) { this.eng = eng; this.gl = eng.gl; this.clip = clip; this.tex = eng.newTex(); this.w = 0; this.h = 0; this.ready = false; this.t0 = Date.now(); }
@@ -321,6 +321,39 @@ class TextSource extends Base {
 
 const GEN_KIND = { uni: 0, degrade: 1, barres: 2, lignes: 3, plasma: 4, tunnel: 5, damier: 6, neige: 7, flash: 8, balayage: 9 };
 
+export const FRAME_ANIMS = [['fixe', 'Fixe'], ['respire', 'Respiration'], ['comete', 'Comète qui tourne'], ['arcenciel', 'Arc-en-ciel'], ['pointilles', 'Pointillés qui défilent'], ['flash', 'Flash au tempo'], ['degrade', 'Dégradé qui tourne']];
+const FRAME_ANIM_IDX = Object.fromEntries(FRAME_ANIMS.map(([k], i) => [k, i]));
+/** Cadres des écrans : contour de chaque zone choisie (toutes les zones actives si la liste est vide), en pixels de la composition. */
+function drawFrames(eng, c, now, env, W, H, src) {
+  const gl = eng.gl, show = eng.show, comp = show.comp, p = eng.use('frames'), u = p.u;
+  const want = Array.isArray(c.frameZones) && c.frameZones.length ? new Set(c.frameZones) : null;
+  const zs = show.slices.filter(z => z.on && (!want || want.has(z.id))).slice(0, 16);
+  const zt = [], zs0 = [], zc = [], ctr = [], half = [], rot = [], pts = [];
+  for (const z of zs) {
+    const q = zoneQuad(z), box = !q && (!z.shape || z.shape === 'rect' || z.shape === 'carre');
+    ctr.push(z.src.x + z.src.w / 2, z.src.y + z.src.h / 2); half.push(z.src.w / 2, z.src.h / 2); rot.push(box ? (+z.src.rot || 0) * Math.PI / 180 : 0);
+    if (box) { zt.push(0); zs0.push(0); zc.push(0); continue; }
+    const g = shapeGroups(z)[0].map(([uu, vv]) => zonePoint(z, uu, vv));
+    if (pts.length / 2 + g.length > 256) { zt.push(0); zs0.push(0); zc.push(0); continue; }
+    zt.push(1); zs0.push(pts.length / 2); zc.push(g.length); for (const [x, y] of g) pts.push(x, y);
+  }
+  gl.viewport(0, 0, W, H); gl.disable(gl.BLEND);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const speed = +c.speed || 0;                           // réglages en pixels de la composition
+  gl.uniform2f(u.u_res, comp.w, comp.h); gl.uniform1i(u.u_n, zs.length); gl.uniform1i(u.u_anim, FRAME_ANIM_IDX[c.frameAnim] ?? 0);
+  gl.uniform1f(u.u_t, c.sync ? env.beat * speed : ((src.pausedAt || now) - src.t0) / 1000 * speed); gl.uniform1f(u.u_beat, env.beat);
+  gl.uniform1f(u.u_count, Math.max(1, Math.round(+c.density || 1)));
+  gl.uniform1f(u.u_thick, Math.max(1, +c.frameThick || 12)); gl.uniform1f(u.u_glow, Math.max(0.5, +c.frameGlow || 0));
+  gl.uniform1f(u.u_glowAmt, +c.frameGlow > 0 ? 0.85 : 0); gl.uniform1f(u.u_round, Math.max(0, +c.frameRound || 0)); gl.uniform1f(u.u_inset, +c.frameInset || 0);
+  gl.uniform3fv(u.u_a, hexToRgb(c.colorA)); gl.uniform3fv(u.u_b, hexToRgb(c.colorB));
+  if (zs.length) {
+    gl.uniform1iv(u['u_zt[0]'], zt); gl.uniform1iv(u['u_zs[0]'], zs0); gl.uniform1iv(u['u_zc[0]'], zc);
+    gl.uniform2fv(u['u_zctr[0]'], ctr); gl.uniform2fv(u['u_zhalf[0]'], half); gl.uniform1fv(u['u_zrot[0]'], rot);
+    if (pts.length && u['u_pts[0]']) gl.uniform2fv(u['u_pts[0]'], pts);
+  }
+  eng.quad();
+}
+
 class GenSource extends Base {
   constructor(eng, clip) { super(eng, clip); this.stretch = true; this.fbo = eng.gl.createFramebuffer(); this.fw = 0; this.fh = 0; }
   update(now, env, tw, th) {
@@ -335,6 +368,7 @@ class GenSource extends Base {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fbo);
     gl.viewport(0, 0, W, H);
     gl.disable(gl.BLEND);
+    if (c.kind === 'cadres') { drawFrames(eng, c, now, env, W, H, this); this.w = W; this.h = H; this.ready = true; return; }
     const p = eng.use('gen');
     const speed = +c.speed || 0;
     gl.uniform1i(p.u.u_kind, GEN_KIND[c.kind] ?? 0);

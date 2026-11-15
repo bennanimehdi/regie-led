@@ -71,8 +71,11 @@ export function initStage3d(ctx) {
   const zones = () => show().slices.filter(z => z.on);
   /** Taille réelle de la zone (m) d'après le mapping : largeur/hauteur saisies, sinon pixels × pitch. */
   function mapSize(z) {
-    const p = z.pitch > 0 ? z.pitch : DEF_PITCH;
-    return { w: z.pw > 0 ? z.pw : z.src.w * p / 1000, h: z.ph > 0 ? z.ph : z.src.h * p / 1000, pitch: p };
+    // Toujours depuis les pixels actuels de la zone : la largeur saisie dans Mapping (z.pw) peut ne plus correspondre si la zone a été
+    // redimensionnée ensuite (aimant, poignées). Ex. : 4 m saisis puis zone ramenée à 894 px → l'écran 3D faisait 4 m au lieu de 3,49 m
+    // et chevauchait ses voisins alors qu'ils étaient collés dans la composition.
+    const p = z.pitch > 0 ? z.pitch : show().pitch > 0 ? show().pitch : DEF_PITCH;
+    return { w: z.src.w * p / 1000, h: z.src.h * p / 1000, pitch: p };
   }
   /** Position par défaut : comme dans la composition (même échelle que la taille), le bas de l'image à 1 m du sol. */
   function defaultPos(z) {
@@ -136,7 +139,7 @@ export function initStage3d(ctx) {
           ${[0, 5, 10].map(r => `<button class="btn sm${Math.round(s.tilt) === r ? ' on' : ''}" data-tilt="${r}">${r}°</button>`).join('')}</div>
         <p class="note">Inclinaison : + penche le haut de l'écran vers le public (écran accroché haut qui regarde la salle).</p>
         <div class="quad4 two">${n('w', 'Largeur (m)', s.w, 0.01)}${n('h', 'Hauteur (m)', s.h, 0.01)}</div>
-        <p class="note keep s3-size">${s.ownSize ? 'Taille choisie ici.' : `Taille du mapping : ${z.pw > 0 ? 'saisie dans Mapping' : `${Math.round(z.src.w)} × ${Math.round(z.src.h)} px en P${m.pitch}`}.`}${s.ownSize ? ' <button class="btn sm" data-act="size-reset">Reprendre la taille du mapping</button>' : ''}</p>
+        <p class="note keep s3-size">${s.ownSize ? 'Taille choisie ici.' : `Taille du mapping : ${Math.round(z.src.w)} × ${Math.round(z.src.h)} px en P${m.pitch}.${z.pw > 0 && Math.abs(z.pw - m.w) > 0.02 ? ` Attention : tu avais saisi ${z.pw} m de large dans Mapping, mais la zone ne fait plus que ${round(m.w)} m.` : ''}`}${s.ownSize ? ' <button class="btn sm" data-act="size-reset">Reprendre la taille du mapping</button>' : ''}</p>
         <div class="row"><button class="btn sm" data-act="mirror" title="Place un écran symétrique (même hauteur, angle inverse) : pratique pour les latéraux">⇋ Symétrique de l'autre côté</button>
           <button class="btn sm" data-act="reset-one" title="Remet cet écran à sa place dans la composition">↺ Remettre</button></div>`;
     }
@@ -294,8 +297,11 @@ export function initStage3d(ctx) {
     draw(bufs.quad, model([sx, 0.7, 0.6], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0.42, 1.4), gl.TRIANGLE_STRIP, [0.3, 0.32, 0.38, 1]);
     draw(bufs.quad, model([sx, 1.6, 0.6], [1, 0, 0], [0, 1, 0], [0, 0, 1], 0.24, 0.28), gl.TRIANGLE_STRIP, [0.3, 0.32, 0.38, 1]);
     // écrans : cadre sombre derrière, image devant, contour doré si sélectionné ; un écran en forme n'a ni cadre carré ni fond hors forme
-    for (const z of zones()) {
-      const { s, ax, ay, an, c } = geo(z), m = shapeMask(z);
+    // Deux écrans qui se chevauchent dans le même plan (zones qui se chevauchent dans la composition) se disputaient chaque pixel :
+    // des carreaux clignotaient à la jonction. Chaque écran est donc décalé de 4 mm vers l'avant de plus que le précédent :
+    // invisible à l'œil, mais l'ordre est net (le dernier de la liste passe devant).
+    zones().forEach((z, i) => {
+      const g = geo(z), { s, ax, ay, an } = g, m = shapeMask(z), c = add(g.c, mulS(an, i * 0.004));
       if (m) draw(bufs.quad, model(add(c, mulS(an, -0.025)), ax, ay, an, s.w, s.h), gl.TRIANGLE_STRIP, [0.08, 0.085, 0.1, 1], null, m);
       else draw(bufs.quad, model(add(c, mulS(an, -0.025)), ax, ay, an, s.w + 0.06, s.h + 0.06), gl.TRIANGLE_STRIP, [0.08, 0.085, 0.1, 1]);
       draw(bufs.quad, model(c, ax, ay, an, s.w, s.h), gl.TRIANGLE_STRIP, null, zoneTex(z, eng), m);
@@ -311,7 +317,7 @@ export function initStage3d(ctx) {
         const foot = add([s.x, 0, s.z], mulS(ax, u * s.w));
         draw(bufs.quad, model(add(foot, [0, bottom / 2, 0]), ax, [0, 1, 0], an, 0.06, bottom), gl.TRIANGLE_STRIP, [0.16, 0.17, 0.2, 1]);
       }
-    }
+    });
     labels(VP);
   }
   function labels(VP) {
