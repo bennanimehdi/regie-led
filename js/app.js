@@ -2045,8 +2045,9 @@ function clipInspector(c) {
       h += `<h4>Entre les écrans</h4>` + fSelect('clip', 'lfxOrder', 'Ordre des écrans', c.lfxOrder, L.LFX_ORDERS);
       if (!is('strobeChase', 'strobeAlt', 'chase', 'pingpong', 'fill')) h += fRange('clip', 'lfxSpread', 'Décalage (déphasage)', c.lfxSpread, 0, 360, 1, 'deg');
     }
-    h += `<h4>Écrans concernés</h4><div class="frame-zones">${on.map(z => `<label class="f chk"><input type="checkbox" data-frame-zone="${esc(z.id)}"${!want.size || want.has(z.id) ? ' checked' : ''}><span>${esc(z.name)}</span></label>`).join('')}</div>
-      <p class="note">Chaque écran est traité comme un projecteur. Pose cet effet sur le calque du haut (sans zone) : il agit sur les vidéos du dessous. « Décalage » 0° = tous les écrans ensemble, 360° = décalés régulièrement sur tout le cycle, dans l'ordre choisi.</p>`;
+    h += `<h4>Écrans concernés</h4><div class="frame-zones">${on.map(z => `<label class="f chk"><input type="checkbox" data-frame-zone="${esc(z.id)}"${!want.size || want.has(z.id) ? ' checked' : ''}><span>${esc(z.name)}</span></label>`).join('')}</div>`
+      + fCheck('clip', 'lfxFrames', 'S\'arrêter au bord des cadres (écrans entourés par « Cadres des écrans »)', c.lfxFrames !== false)
+      + `<p class="note">Chaque écran est traité comme un projecteur. Pose cet effet sur le calque du haut (sans zone) : il agit sur les vidéos du dessous. « Décalage » 0° = tous les écrans ensemble, 360° = décalés régulièrement sur tout le cycle, dans l'ordre choisi.</p>`;
   } else if (c.type === 'gen' && c.kind === 'cadres') {
     for (const [k, v] of Object.entries(M.FRAME_DEFAULT)) if (c[k] === undefined) c[k] = Array.isArray(v) ? [] : v;
     const want = new Set(c.frameZones || []), on = show.slices.filter(z => z.on);

@@ -221,8 +221,9 @@ precision highp float;
 in vec2 v_uv; out vec4 o;
 uniform vec2 u_res; uniform int u_n, u_mode, u_sk, u_dir; uniform float u_w, u_cnt;
 uniform int u_zt[${16}], u_zs[${16}], u_zc[${16}]; uniform vec2 u_zctr[${16}], u_zhalf[${16}]; uniform float u_zrot[${16}];
-uniform float u_zI[${16}], u_zph[${16}]; uniform vec3 u_zcol[${16}];
+uniform float u_zI[${16}], u_zph[${16}], u_zround[${16}], u_zinset[${16}]; uniform vec3 u_zcol[${16}];   // round/inset : cadre actif sur l'écran (px)
 uniform vec2 u_pts[${256}];
+float sdBox(vec2 q, vec2 h, float r){ r = min(r, min(h.x, h.y)); vec2 d = abs(q) - h + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
 float sdPoly(vec2 p, int s, int n){
   vec2 v0 = u_pts[s]; float d = dot(p - v0, p - v0), sg = 1.;
   for (int i = 0, j = n - 1; i < n; j = i, i++) {
@@ -239,7 +240,8 @@ void main(){
   for (int k = 0; k < u_n; k++) {                      // le dernier écran de la liste passe devant (comme le mapping)
     vec2 q = p - u_zctr[k]; float cr = cos(-u_zrot[k]), sr = sin(-u_zrot[k]);
     vec2 lq = vec2(cr*q.x - sr*q.y, sr*q.x + cr*q.y);
-    bool inside = u_zt[k] == 0 ? all(lessThanEqual(abs(lq), u_zhalf[k])) : sdPoly(p, u_zs[k], u_zc[k]) <= 0.;
+    float sd = u_zt[k] == 0 ? sdBox(lq, u_zhalf[k], u_zround[k]) : sdPoly(p, u_zs[k], u_zc[k]);
+    bool inside = sd + u_zinset[k] <= 0.;              // un écran entouré d'un cadre : l'effet s'arrête au bord extérieur du cadre
     if (inside) { hit = k; uv = lq/(2.*u_zhalf[k]) + 0.5; }
   }
   if (hit < 0) { o = vec4(0.); return; }

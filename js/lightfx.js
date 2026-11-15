@@ -40,7 +40,7 @@ export const LFX_DIRS = [['h', 'Horizontal (gauche → droite)'], ['h2', 'Horizo
 export const LFX_DEFAULT = {
   lfx: 'strobe', lfxMode: 'color', lfxSync: true, lfxBeats: 0.25, lfxHz: 2, lfxDuty: 0.2, lfxLevel: 1, lfxMin: 0,
   lfxShape: 'sine', lfxSpread: 0, lfxOrder: 'lr', lfxTrail: 0.3, lfxDensity: 0.5, lfxDecay: 0.5, lfxDir: 'h', lfxWidth: 0.2,
-  lfxFade: 0.2, lfxNCol: 4, colorA: '#ffffff', colorB: '#ff0040', colorC: '#00b4ff', colorD: '#ffd000', frameZones: [],
+  lfxFade: 0.2, lfxNCol: 4, colorA: '#ffffff', colorB: '#ff0040', colorC: '#00b4ff', colorD: '#ffd000', frameZones: [], lfxFrames: true,
 };
 
 /** Réglages qui changent quand on choisit un autre effet (pour qu'il marche tout de suite). */
