@@ -1,6 +1,7 @@
 /* Régie LED — sources d'image : chaque clip qui joue devient une texture WebGL mise à jour à chaque image.
  * Interface commune : { tex, w, h, ready, stretch, setClip(clip), start(t0), update(now, env), dispose() } */
 import { hexToRgb, zoneQuad, shapeGroups, zonePoint } from './model.js';
+import { lightState, LFX_SPATIAL } from './lightfx.js';
 
 class Base {
   constructor(eng, clip) { this.eng = eng; this.gl = eng.gl; this.clip = clip; this.tex = eng.newTex(); this.w = 0; this.h = 0; this.ready = false; this.t0 = Date.now(); }
@@ -323,11 +324,13 @@ const GEN_KIND = { uni: 0, degrade: 1, barres: 2, lignes: 3, plasma: 4, tunnel: 
 
 export const FRAME_ANIMS = [['fixe', 'Fixe'], ['respire', 'Respiration'], ['comete', 'Comète qui tourne'], ['arcenciel', 'Arc-en-ciel'], ['pointilles', 'Pointillés qui défilent'], ['flash', 'Flash au tempo'], ['degrade', 'Dégradé qui tourne']];
 const FRAME_ANIM_IDX = Object.fromEntries(FRAME_ANIMS.map(([k], i) => [k, i]));
-/** Cadres des écrans : contour de chaque zone choisie (toutes les zones actives si la liste est vide), en pixels de la composition. */
-function drawFrames(eng, c, now, env, W, H, src) {
-  const gl = eng.gl, show = eng.show, comp = show.comp, p = eng.use('frames'), u = p.u;
+/** Écrans choisis par un effet (frameZones vide = toutes les zones actives), au plus 16. */
+function chosenZones(show, c) {
   const want = Array.isArray(c.frameZones) && c.frameZones.length ? new Set(c.frameZones) : null;
-  const zs = show.slices.filter(z => z.on && (!want || want.has(z.id))).slice(0, 16);
+  return show.slices.filter(z => z.on && (!want || want.has(z.id))).slice(0, 16);
+}
+/** Géométrie des écrans pour les shaders « cadres » et « lumière » : rectangle tourné (zt 0) ou polygone (zt 1, points dans pts). */
+function zoneGeom(zs) {
   const zt = [], zs0 = [], zc = [], ctr = [], half = [], rot = [], pts = [];
   for (const z of zs) {
     const q = zoneQuad(z), box = !q && (!z.shape || z.shape === 'rect' || z.shape === 'carre');
@@ -337,6 +340,37 @@ function drawFrames(eng, c, now, env, W, H, src) {
     if (pts.length / 2 + g.length > 256) { zt.push(0); zs0.push(0); zc.push(0); continue; }
     zt.push(1); zs0.push(pts.length / 2); zc.push(g.length); for (const [x, y] of g) pts.push(x, y);
   }
+  return { zt, zs0, zc, ctr, half, rot, pts };
+}
+function setZoneGeom(gl, u, g) {
+  gl.uniform1iv(u['u_zt[0]'], g.zt); gl.uniform1iv(u['u_zs[0]'], g.zs0); gl.uniform1iv(u['u_zc[0]'], g.zc);
+  gl.uniform2fv(u['u_zctr[0]'], g.ctr); gl.uniform2fv(u['u_zhalf[0]'], g.half); gl.uniform1fv(u['u_zrot[0]'], g.rot);
+  if (g.pts.length && u['u_pts[0]']) gl.uniform2fv(u['u_pts[0]'], g.pts);
+}
+
+const LFX_MODE_IDX = { image: 0, color: 1, solo: 2 }, LFX_DIR_IDX = { h: 0, h2: 1, v: 2, v2: 3 };
+/** Effets lumière : intensité / couleur / phase de chaque écran (js/lightfx.js), peintes par le shader « light ». */
+function drawLight(eng, c, now, env, W, H, src) {
+  const gl = eng.gl, show = eng.show, comp = show.comp, p = eng.use('light'), u = p.u;
+  const zs = chosenZones(show, c);
+  gl.viewport(0, 0, W, H); gl.disable(gl.BLEND);
+  gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const t = ((src.pausedAt || now) - src.t0) / 1000, st = lightState(c, zs, comp, { beat: env.beat, t });
+  gl.uniform2f(u.u_res, comp.w, comp.h); gl.uniform1i(u.u_n, zs.length);
+  gl.uniform1i(u.u_mode, c.lfx === 'blackout' ? 0 : LFX_MODE_IDX[c.lfxMode] ?? 1);
+  gl.uniform1i(u.u_sk, LFX_SPATIAL[c.lfx] || 0); gl.uniform1i(u.u_dir, LFX_DIR_IDX[c.lfxDir] ?? 0);
+  gl.uniform1f(u.u_w, Math.min(1, Math.max(0.02, +c.lfxWidth || 0.2))); gl.uniform1f(u.u_cnt, 2 + Math.round((+c.lfxDensity || 0) * 14));
+  if (zs.length) {
+    setZoneGeom(gl, u, zoneGeom(zs));
+    gl.uniform1fv(u['u_zI[0]'], st.map(s => s.I)); gl.uniform1fv(u['u_zph[0]'], st.map(s => s.ph)); gl.uniform3fv(u['u_zcol[0]'], st.flatMap(s => s.rgb));
+  }
+  eng.quad();
+}
+
+/** Cadres des écrans : contour de chaque zone choisie (toutes les zones actives si la liste est vide), en pixels de la composition. */
+function drawFrames(eng, c, now, env, W, H, src) {
+  const gl = eng.gl, show = eng.show, comp = show.comp, p = eng.use('frames'), u = p.u;
+  const zs = chosenZones(show, c), g = zoneGeom(zs);
   gl.viewport(0, 0, W, H); gl.disable(gl.BLEND);
   gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   const speed = +c.speed || 0;                           // réglages en pixels de la composition
@@ -344,13 +378,9 @@ function drawFrames(eng, c, now, env, W, H, src) {
   gl.uniform1f(u.u_t, c.sync ? env.beat * speed : ((src.pausedAt || now) - src.t0) / 1000 * speed); gl.uniform1f(u.u_beat, env.beat);
   gl.uniform1f(u.u_count, Math.max(1, Math.round(+c.density || 1)));
   gl.uniform1f(u.u_thick, Math.max(1, +c.frameThick || 12)); gl.uniform1f(u.u_glow, Math.max(0.5, +c.frameGlow || 0));
-  gl.uniform1f(u.u_glowAmt, +c.frameGlow > 0 ? 0.85 : 0); gl.uniform1f(u.u_round, Math.max(0, +c.frameRound || 0)); gl.uniform1f(u.u_inset, +c.frameInset || 0);
+  gl.uniform1f(u.u_glowAmt, +c.frameGlow > 0 ? 0.85 : 0); gl.uniform1f(u.u_round, Math.max(0, +c.frameRound || 0)); gl.uniform1f(u.u_inset, +c.frameInset || 0); gl.uniform1f(u.u_clip, c.frameClip ? 1 : 0);
   gl.uniform3fv(u.u_a, hexToRgb(c.colorA)); gl.uniform3fv(u.u_b, hexToRgb(c.colorB));
-  if (zs.length) {
-    gl.uniform1iv(u['u_zt[0]'], zt); gl.uniform1iv(u['u_zs[0]'], zs0); gl.uniform1iv(u['u_zc[0]'], zc);
-    gl.uniform2fv(u['u_zctr[0]'], ctr); gl.uniform2fv(u['u_zhalf[0]'], half); gl.uniform1fv(u['u_zrot[0]'], rot);
-    if (pts.length && u['u_pts[0]']) gl.uniform2fv(u['u_pts[0]'], pts);
-  }
+  if (zs.length) setZoneGeom(gl, u, g);
   eng.quad();
 }
 
@@ -369,6 +399,7 @@ class GenSource extends Base {
     gl.viewport(0, 0, W, H);
     gl.disable(gl.BLEND);
     if (c.kind === 'cadres') { drawFrames(eng, c, now, env, W, H, this); this.w = W; this.h = H; this.ready = true; return; }
+    if (c.kind === 'lumiere') { drawLight(eng, c, now, env, W, H, this); this.w = W; this.h = H; this.ready = true; return; }
     const p = eng.use('gen');
     const speed = +c.speed || 0;
     gl.uniform1i(p.u.u_kind, GEN_KIND[c.kind] ?? 0);

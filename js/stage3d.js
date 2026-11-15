@@ -58,8 +58,7 @@ export function initStage3d(ctx) {
   const root = ctx.root;
   const show = () => ctx.show();
   const $ = s => root.querySelector(s);
-  let mkBuf = null;
-  let gl = null, prog = null, bufs = null, built = false, selId = null, drag = null, raf = 0;
+  let gl = null, prog = null, bufs = null, built = false, selId = null, drag = null, raf = 0, lastEng = null, shooting = false;
   const texs = new Map();                                           // zoneId → texture WebGL
   const masks = new Map();                                          // zoneId → {sig, tex, loop} : masque + contour d'un écran en forme
   const scratch = document.createElement('canvas'), sctx = scratch.getContext('2d');
@@ -170,12 +169,11 @@ export function initStage3d(ctx) {
       if (comps === 5) { gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 20, 12); }
       return { vao, n: data.length / comps };
     };
-    mkBuf = mk;
     const grid = [];
     for (let i = -20; i <= 20; i++) grid.push(i, 0, -20, i, 0, 20, -20, 0, i, 20, 0, i);
     bufs = {
       quad: mk([-0.5, -0.5, 0, 0, 0, 0.5, -0.5, 0, 1, 0, -0.5, 0.5, 0, 0, 1, 0.5, 0.5, 0, 1, 1]),
-      loop: mk([-0.5, -0.5, 0, 0.5, -0.5, 0, 0.5, 0.5, 0, -0.5, 0.5, 0], 3),
+      seg: mk([-0.5, 0, 0, 0.5, 0, 0], 3),
       grid: mk(grid, 3),
       axis: mk([-20, 0.002, 0, 20, 0.002, 0], 3),
     };
@@ -218,10 +216,9 @@ export function initStage3d(ctx) {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cv); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-    // contours dans le repère de l'écran (x = u − ½, y = ½ − v), et point le plus bas (pour le pied)
-    const loops = groups.map(g => mkBuf(g.flatMap(([u, v]) => [u - 0.5, 0.5 - v, 0]), 3));
+    // point le plus bas de la forme (pour le pied)
     const all = groups.flat(), vmax = Math.max(...all.map(p => p[1])), low = all.filter(p => p[1] > vmax - 0.02);
-    m = { sig, tex, loops, footU: low.reduce((a, p) => a + p[0], 0) / low.length - 0.5, footV: 1 - vmax };
+    m = { sig, tex, footU: low.reduce((a, p) => a + p[0], 0) / low.length - 0.5, footV: 1 - vmax };
     masks.set(z.id, m);
     return m;
   }
@@ -274,6 +271,7 @@ export function initStage3d(ctx) {
 
   /* ---------- dessin ---------- */
   function frame(eng) {
+    lastEng = eng;
     if (!gl || !$('#s3-canvas')) return;
     const cv = $('#s3-canvas'), dpr = Math.min(2, devicePixelRatio || 1), r = cv.getBoundingClientRect();
     const W = Math.max(2, Math.round(r.width * dpr)), H = Math.max(2, Math.round(r.height * dpr));
@@ -305,10 +303,17 @@ export function initStage3d(ctx) {
       if (m) draw(bufs.quad, model(add(c, mulS(an, -0.025)), ax, ay, an, s.w, s.h), gl.TRIANGLE_STRIP, [0.08, 0.085, 0.1, 1], null, m);
       else draw(bufs.quad, model(add(c, mulS(an, -0.025)), ax, ay, an, s.w + 0.06, s.h + 0.06), gl.TRIANGLE_STRIP, [0.08, 0.085, 0.1, 1]);
       draw(bufs.quad, model(c, ax, ay, an, s.w, s.h), gl.TRIANGLE_STRIP, null, zoneTex(z, eng), m);
-      if (z.id === selId) {
+      // écran sélectionné : 4 équerres dorées aux coins, à 10 cm du bord. Pas un contour complet, pour qu'on ne le confonde pas
+      // avec l'effet « Cadres des écrans » ; jamais dans l'image enregistrée (« ⤓ Image »), et rien de tout ça ne part vers le mur.
+      if (z.id === selId && !shooting) {
         gl.disable(gl.DEPTH_TEST);
-        if (m) for (const lp of m.loops) draw(lp, model(add(c, mulS(an, 0.01)), ax, ay, an, s.w, s.h), gl.LINE_LOOP, [0.94, 0.71, 0.16, 1]);
-        else draw(bufs.loop, model(add(c, mulS(an, 0.01)), ax, ay, an, s.w + 0.08, s.h + 0.08), gl.LINE_LOOP, [0.94, 0.71, 0.16, 1]);
+        const hw = s.w / 2 + 0.1, hh = s.h / 2 + 0.1, L = Math.min(0.4, Math.max(0.12, Math.min(s.w, s.h) * 0.15)), gold = [0.94, 0.71, 0.16, 1];
+        const base = add(c, mulS(an, 0.01));
+        for (const [sx, sy] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) {
+          const k = add(base, add(mulS(ax, sx * hw), mulS(ay, sy * hh)));
+          draw(bufs.seg, model(add(k, mulS(ax, -sx * L / 2)), ax, ay, an, L, 1), gl.LINES, gold);
+          draw(bufs.seg, model(add(k, mulS(ay, -sy * L / 2)), ay, ax, an, L, 1), gl.LINES, gold);
+        }
         gl.enable(gl.DEPTH_TEST);
       }
       // pied de l'écran (structure) quand il ne touche pas le sol : deux pieds sous un rectangle, un seul sous la pointe d'une forme
@@ -431,6 +436,7 @@ export function initStage3d(ctx) {
   }
   function snapshot() {
     const cv = $('#s3-canvas'); if (!cv) return;
+    shooting = true; frame(lastEng); shooting = false;   // l'image part sans le repère de sélection (toBlob lit le canevas tout de suite)
     cv.toBlob(b => {
       if (!b) { ctx.toast('Image impossible à créer.', 'err'); return; }
       const a = document.createElement('a'); a.href = URL.createObjectURL(b);

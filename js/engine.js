@@ -167,7 +167,7 @@ export const FRAME_MAX_Z = 16, FRAME_MAX_PTS = 256;
 const FRAG_FRAMES = `#version 300 es
 precision highp float;
 in vec2 v_uv; out vec4 o;
-uniform vec2 u_res; uniform int u_n, u_anim; uniform float u_t, u_beat, u_count, u_thick, u_glow, u_glowAmt, u_round, u_inset; uniform vec3 u_a, u_b;
+uniform vec2 u_res; uniform int u_n, u_anim; uniform float u_t, u_beat, u_count, u_thick, u_glow, u_glowAmt, u_round, u_inset, u_clip; uniform vec3 u_a, u_b;
 uniform int u_zt[${16}], u_zs[${16}], u_zc[${16}]; uniform vec2 u_zctr[${16}], u_zhalf[${16}]; uniform float u_zrot[${16}];
 uniform vec2 u_pts[${256}];
 float sdBox(vec2 q, vec2 h, float r){ r = min(r, min(h.x, h.y)); vec2 d = abs(q) - h + r; return length(max(d, 0.)) + min(max(d.x, d.y), 0.) - r; }
@@ -184,11 +184,15 @@ float sdPoly(vec2 p, int s, int n){
 vec3 hsv(float h){ return clamp(abs(mod(h*6. + vec3(0., 4., 2.), 6.) - 3.) - 1., 0., 1.); }
 void main(){
   vec2 p = vec2(v_uv.x, 1. - v_uv.y)*u_res;           // pixels de la composition, y vers le bas
-  vec3 col = vec3(0.); float al = 0.;
+  vec3 col = vec3(0.); float al = 0., mk = 0.;
   for (int k = 0; k < u_n; k++) {
     vec2 q = p - u_zctr[k]; float cr = cos(-u_zrot[k]), sr = sin(-u_zrot[k]);
     vec2 lq = vec2(cr*q.x - sr*q.y, sr*q.x + cr*q.y);
     float d = u_zt[k] == 0 ? sdBox(lq, u_zhalf[k], u_round) : sdPoly(p, u_zs[k], u_zc[k]);
+    if (u_clip > 0.5) {                                    // « masquer ce qui dépasse » : noir dans l'écran, au-delà du bord extérieur du cadre
+      float ds = u_zt[k] == 0 ? sdBox(lq, u_zhalf[k], 0.) : d;
+      mk = max(mk, (1. - smoothstep(-0.75, 0.75, ds))*smoothstep(-0.75, 0.75, d + u_inset));
+    }
     float dd = abs(d + u_inset + u_thick*0.5), hw = u_thick*0.5;
     float line = 1. - smoothstep(hw - 0.75, hw + 0.75, dd);
     float glow = u_glowAmt*exp(-max(dd - hw, 0.)/max(u_glow, 0.5));
@@ -205,7 +209,55 @@ void main(){
     a *= I;
     if (a > al) { al = a; col = c; }
   }
-  o = vec4(col, al);
+  float A = al + mk*(1. - al);                           // le cadre passe devant le masque noir
+  o = A > 0.0001 ? vec4(col*al/A, A) : vec4(0.);
+}`;
+
+/* « Effets lumière » (js/lightfx.js calcule tout) : chaque écran reçoit une intensité, une couleur et une phase, et le shader
+ * ne fait que peindre la zone. Rendu : 0 = sur l'image (noir qui laisse passer l'image selon l'intensité), 1 = couleur
+ * par-dessus, 2 = couleur sur fond noir. Hors des écrans concernés : transparent. */
+const FRAG_LIGHT = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 o;
+uniform vec2 u_res; uniform int u_n, u_mode, u_sk, u_dir; uniform float u_w, u_cnt;
+uniform int u_zt[${16}], u_zs[${16}], u_zc[${16}]; uniform vec2 u_zctr[${16}], u_zhalf[${16}]; uniform float u_zrot[${16}];
+uniform float u_zI[${16}], u_zph[${16}]; uniform vec3 u_zcol[${16}];
+uniform vec2 u_pts[${256}];
+float sdPoly(vec2 p, int s, int n){
+  vec2 v0 = u_pts[s]; float d = dot(p - v0, p - v0), sg = 1.;
+  for (int i = 0, j = n - 1; i < n; j = i, i++) {
+    vec2 vi = u_pts[s + i], vj = u_pts[s + j], e = vj - vi, w = p - vi, b = w - e*clamp(dot(w, e)/dot(e, e), 0., 1.);
+    d = min(d, dot(b, b));
+    bvec3 c = bvec3(p.y >= vi.y, p.y < vj.y, e.x*w.y > e.y*w.x);
+    if (all(c) || all(not(c))) sg = -sg;
+  }
+  return sg*sqrt(d);
+}
+void main(){
+  vec2 p = vec2(v_uv.x, 1. - v_uv.y)*u_res;           // pixels de la composition, y vers le bas
+  int hit = -1; vec2 uv = vec2(0.);
+  for (int k = 0; k < u_n; k++) {                      // le dernier écran de la liste passe devant (comme le mapping)
+    vec2 q = p - u_zctr[k]; float cr = cos(-u_zrot[k]), sr = sin(-u_zrot[k]);
+    vec2 lq = vec2(cr*q.x - sr*q.y, sr*q.x + cr*q.y);
+    bool inside = u_zt[k] == 0 ? all(lessThanEqual(abs(lq), u_zhalf[k])) : sdPoly(p, u_zs[k], u_zc[k]) <= 0.;
+    if (inside) { hit = k; uv = lq/(2.*u_zhalf[k]) + 0.5; }
+  }
+  if (hit < 0) { o = vec4(0.); return; }
+  float I = u_zI[hit], ph = u_zph[hit], m = 1.;
+  if (u_sk > 0) {                                      // effets dessinés dans l'écran (repère 0..1 de l'écran)
+    float u = u_dir == 0 ? uv.x : u_dir == 1 ? 1. - uv.x : u_dir == 2 ? uv.y : 1. - uv.y, e = 0.012;
+    float tri = 1. - abs(2.*ph - 1.);
+    if (u_sk == 1) { float x = ph*(1. + 2.*u_w) - u_w; m = 1. - smoothstep(u_w*0.5, u_w*0.5 + e, abs(u - x)); }
+    else if (u_sk == 2) { float f = ph*2.; m = f < 1. ? 1. - smoothstep(f, f + e, u) : smoothstep(f - 1., f - 1. + e, u); }
+    else if (u_sk == 3) m = step(0.5, fract(u*u_cnt - ph));
+    else if (u_sk == 4) { vec2 h = u_zhalf[hit], d = (uv - 0.5)*2.*h; float r = length(d)/length(h); m = 1. - smoothstep(tri, tri + e, r); }
+    else if (u_sk == 5) { float d = abs(u - 0.5)*2.; m = 1. - smoothstep(tri, tri + e, d); }
+  }
+  I *= m;
+  vec3 c = u_zcol[hit];
+  if (u_mode == 0) o = vec4(0., 0., 0., 1. - I);
+  else if (u_mode == 1) o = vec4(c, I);
+  else o = vec4(c*I, 1.);
 }`;
 
 const FULL_FRAME = { scale: 1, x: 0, y: 0, rot: 0 };
@@ -221,7 +273,7 @@ export class Engine {
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => location.reload());
     this.progs = {};
-    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES })) this.progs[name] = this.program(frag);
+    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES, light: FRAG_LIGHT })) this.progs[name] = this.program(frag);
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer();
@@ -371,7 +423,7 @@ export class Engine {
 
   /** Zone cible d'un calque : rectangle de la composition (px) ou null pour toute l'image. */
   zoneRect(layer, clip) {
-    if (clip?.type === 'gen' && clip.kind === 'cadres') return null;     // les cadres se dessinent toujours sur toute la composition
+    if (clip?.type === 'gen' && (clip.kind === 'cadres' || clip.kind === 'lumiere')) return null;   // cadres et effets lumière : toujours sur toute la composition
     const id = clip?.zone === 'all' ? '' : (clip?.zone || layer.zone || '');
     const z = id && this.show.slices.find(x => x.id === id);
     if (!z) return null;
