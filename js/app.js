@@ -8,6 +8,7 @@ import { initStage3d } from './stage3d.js';
 import { startSender } from './relay.js';
 import { docPageUrl, FRAME_ANIMS } from './sources.js';
 import * as L from './lightfx.js';
+import { startLightPreview } from './lightpreview.js';
 import { Meter, meterCtx } from './meter.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -580,9 +581,28 @@ function pickLightEffects() {
       <div class="pick-list">${groups.map(g => `<div class="pick-group"><span>${esc(g)}</span><button class="btn sm" data-grp="${esc(g)}">Tout</button></div>`
         + L.LFX_PACK.map((e, i) => (groupOf(e[1]) === g ? row(e, i) : '')).join('')).join('')}</div>
       <div class="row"><button class="btn gold" data-ok="1" disabled>Ajouter</button><button class="btn" data-cancel="1">Annuler</button></div>`, 'pick');
-    const ok = d.querySelector('[data-ok]'), boxes = () => [...d.querySelectorAll('.pick input')];
+    const ok = d.querySelector('[data-ok]'), boxes = () => [...d.querySelectorAll('label.pick input')];
     const count = () => { const n = boxes().filter(b => b.checked).length; ok.disabled = !n; ok.textContent = n ? `Ajouter (${n})` : 'Ajouter'; };
-    const close = v => { d.remove(); resolve(v); };
+    // aperçu animé au survol d'un effet : 4 écrans qui jouent l'effet au tempo du show, à côté de la fenêtre
+    const prev = document.createElement('div'); prev.className = 'lfx-prev'; prev.hidden = true;
+    prev.innerHTML = '<canvas></canvas><b></b><small></small>'; d.append(prev);
+    let stopPrev = null, prevIdx = -1;
+    const hidePrev = () => { stopPrev?.(); stopPrev = null; prevIdx = -1; prev.hidden = true; };
+    d.addEventListener('mouseover', e => {
+      const row = e.target.closest('label.pick'); if (!row) { hidePrev(); return; }
+      const i = +row.querySelector('input').value; if (i === prevIdx) return;
+      hidePrev(); prevIdx = i;
+      const [name, fx, extra] = L.LFX_PACK[i];
+      stopPrev = startLightPreview(prev.querySelector('canvas'), { id: 'apercu', ...L.lfxSettings(fx, extra) }, +show.bpm || 120);
+      prev.querySelector('b').textContent = name;
+      prev.querySelector('small').textContent = L.LFX_MODES.find(m => m[0] === L.lfxSettings(fx, extra).lfxMode)?.[1] || '';
+      prev.hidden = false;
+      const box = d.querySelector('.modal-box').getBoundingClientRect(), r = row.getBoundingClientRect(), pw = prev.offsetWidth, ph = prev.offsetHeight;
+      const left = box.right + 12 + pw <= innerWidth ? box.right + 12 : box.left - 12 - pw >= 0 ? box.left - 12 - pw : Math.max(8, box.right - pw - 8);
+      prev.style.left = left + 'px'; prev.style.top = Math.min(innerHeight - ph - 8, Math.max(8, r.top + r.height / 2 - ph / 2)) + 'px';
+    });
+    d.querySelector('.pick-list').addEventListener('mouseleave', hidePrev);
+    const close = v => { hidePrev(); d.remove(); resolve(v); };
     d.addEventListener('change', count);
     d.addEventListener('click', e => {
       const g = e.target.closest('[data-grp]')?.dataset.grp;
@@ -592,7 +612,7 @@ function pickLightEffects() {
       }
       if (e.target.closest('[data-ok]')) close(boxes().filter(b => b.checked).map(b => L.LFX_PACK[+b.value]));
       else if (e.target.closest('[data-cancel]')) close([]);
-      else if (e.target === d) resolve([]);               // fermé par un clic à côté (openBox retire la fenêtre)
+      else if (e.target === d) { hidePrev(); resolve([]); }   // fermé par un clic à côté (openBox retire la fenêtre)
     });
   });
 }
