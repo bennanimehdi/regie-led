@@ -41,7 +41,8 @@ dont le contrôle `quality-gate` est vert.
 1. `npm run gates` (syntaxe + lint + tests) ; si la régie ou Electron est touché, aussi `npm run e2e` sur l'app empaquetée.
 2. **Jamais sur les vraies données de Mehdi** : `data/` de ce dossier et `~/Documents/Régie LED/` sont réels. Tester sur une
    **copie** dans le scratchpad (rsync du dossier sans `node_modules`, `media` copié, `data/show.json` adapté), servie sur un
-   port libre (4404…) via une entrée de `.claude/launch.json` du projet bennani-events-app, ouverte dans le navigateur intégré.
+   port libre (4404…) via une entrée de `.claude/launch.json` **de ce dossier** (exclu de git par `.git/info/exclude` sur ce
+   Mac ; une session ouverte dans bennani-events-app lit celui de ce projet-là), ouverte dans le navigateur intégré.
    Recopier les fichiers modifiés dans la copie après chaque correction, puis recharger (`localStorage.removeItem('regieLed.state')`
    si le show de la copie a été réécrit à la main).
 3. Exercer le vrai parcours (clic, glisser, saisie), lire la console, et **regarder** le rendu (capture / zoom) : un rendu

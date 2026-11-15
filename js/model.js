@@ -91,6 +91,21 @@ export function zonePoint(z, u, v) {
   const s = z.src, a = (+s.rot || 0) * Math.PI / 180, dx = (u - 0.5) * s.w, dy = (v - 0.5) * s.h;
   return [s.x + s.w / 2 + Math.cos(a) * dx - Math.sin(a) * dy, s.y + s.h / 2 + Math.sin(a) * dx + Math.cos(a) * dy];
 }
+/**
+ * Partie utile de la composition pour les aperçus de la régie : le rectangle qui entoure les écrans actifs, plus une marge
+ * (place pour leurs noms), bornée à la composition. Toute la composition si rien à recadrer (pas d'écran, ou les écrans
+ * couvrent déjà presque tout). Ne change jamais ce qui part vers le mur : c'est seulement l'affichage dans la régie.
+ */
+export function viewRect(show) {
+  const comp = show?.comp || { w: 1920, h: 1080 }, full = { x: 0, y: 0, w: comp.w, h: comp.h };
+  const pts = (show?.slices || []).filter(z => z?.on && z.src).flatMap(z => [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => zonePoint(z, u, v)));
+  if (!pts.length) return full;
+  const m = Math.max(16, Math.round(Math.max(comp.w, comp.h) * 0.035));
+  const x0 = clamp(Math.floor(Math.min(...pts.map(p => p[0])) - m), 0, comp.w), x1 = clamp(Math.ceil(Math.max(...pts.map(p => p[0])) + m), 0, comp.w);
+  const y0 = clamp(Math.floor(Math.min(...pts.map(p => p[1])) - m), 0, comp.h), y1 = clamp(Math.ceil(Math.max(...pts.map(p => p[1])) + m * 1.6), 0, comp.h);
+  if (x1 - x0 < 8 || y1 - y0 < 8 || (x1 - x0) * (y1 - y0) > comp.w * comp.h * 0.9) return full;
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
 /** Tous les contours d'une zone dans le carré unité : la forme prédéfinie, ou le polygone dessiné + les formes collées (`extra`). */
 export function shapeGroups(z) { return z?.shape === 'libre' && validPoly(z.poly) ? [shapePoints('libre', z.poly), ...(z.extra || []).filter(validPoly).map(g => shapePoints('libre', g))] : [shapePoints(z?.shape)]; }
 /** Contour de la forme dans le carré unité (u vers la droite, v vers le bas). `poly` = points d'une forme libre. */
