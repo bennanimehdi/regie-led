@@ -8,7 +8,7 @@ Sur GitHub, `main` n'accepte que des PR dont le contrôle **`quality-gate`** est
 | G1 Syntaxe et lint | chaque PR / push sur main | `node --check`, ESLint | 0 erreur de syntaxe, 0 erreur ESLint, ≤ 5 avertissements (plafond qui ne peut que baisser) |
 | G2 Tests et couverture | idem, sur Linux, Mac **et** Windows | `node --test` (modèle + serveur local) | 100 % des tests verts ; couverture de `js/model.js` + `serve.js` ≥ 55 % des lignes, 50 % des branches, 45 % des fonctions |
 | G3 Sécurité | idem | `dependency-review`, `npm audit`, CodeQL, `scripts/check-electron-security.js` | 0 vulnérabilité high/critical, 0 licence GPL/AGPL ajoutée, 0 alerte CodeQL high/critical, aucune fenêtre sans isolation, Electron parmi les 3 majeures maintenues |
-| G4 Application | idem, Mac (arm64) et Windows (x64) | electron-builder `--dir`, Playwright + Electron | l'app s'empaquette ; taille ≤ `ci/budgets.json` ; 100 % des tests de bout en bout `@critical` verts (1 relance au plus), ≤ 25 min |
+| G4 Application | idem, Mac (arm64) et Windows (x64) | electron-builder `--dir`, Playwright + Electron | l'app s'empaquette ; taille ≤ `ci/budgets.json` (Mac 290 Mo, Windows 395 Mo) ; 100 % des tests de bout en bout `@critical` verts (1 relance au plus), ≤ 25 min |
 | G5 Avant publication | tag `v*` | `release.yml` | tag dans `main` et = version de `package.json` ; G1–G4 repassées ; 12 fichiers ; `latest*.yml` = version du tag ; **version stable : signée Apple (notarisée) et Windows** |
 | G6 Après publication | tag `v*` | `release.yml` | chaque fichier se télécharge sans compte |
 

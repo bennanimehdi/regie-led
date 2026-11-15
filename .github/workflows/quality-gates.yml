@@ -111,6 +111,7 @@ jobs:
       - name: Taille dans le budget (ci/budgets.json)
         run: npm run check:size
       - name: Tests de bout en bout sur l'application empaquetée
+        if: success() || failure()      # même si la taille est dépassée : on veut les deux résultats
         run: npm run e2e
       - name: Preuves en cas d'échec (vidéos, captures, traces)
         if: failure()
