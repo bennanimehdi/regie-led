@@ -122,6 +122,15 @@ dessous). Il suit la forme de l'écran (rectangle à coins arrondis, losange, ce
 - Code : `FRAG_FRAMES` (engine.js, distance signée boîte arrondie / polygone, 16 zones et 256 points au plus), `drawFrames` +
   `FRAME_ANIMS` (sources.js), `FRAME_DEFAULT` (model.js). `zoneRect` renvoie null pour cet effet : jamais cadré dans une zone.
 
+## Aperçus recadrés sur les écrans
+
+Case **« Recadrer »** (sous « Envoyer à la sortie », cochée par défaut) : les écrans Préparation et Sortie de la régie
+n'affichent que la partie de la composition où sont les écrans (`M.viewRect` : rectangle qui entoure les zones actives +
+marge pour leurs noms), et prennent ses proportions — plus de bandes noires inutiles quand le mur est une bande large dans une
+composition 16:9. **Affichage seulement** : ce qui part vers le mur ne change pas. Le rectangle est figé pendant qu'on glisse
+une forme ou qu'on dessine, puis recalculé. Toutes les conversions souris → composition passent par `svgPt`/`svgUnit`
+(viewBox du SVG survolé), valables aussi dans le Mapping.
+
 ## Effets lumière (strobo, dimmers, chenillards…)
 
 Médiathèque → Créer → **Effet lumière** (un effet) ou **Choisir des effets lumière…** (29 effets prêts à jouer : on coche ceux

@@ -1653,7 +1653,8 @@ function updatePlaying() {
     <div class="take-tr"><select id="tr-mode" class="tr-mode" title="${esc((M.TRANSITIONS.find(t => t.id === tk.mode) || M.TRANSITIONS[0]).hint)}">${M.TRANSITIONS.map(t => `<option value="${t.id}"${tk.mode === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
       <label class="tr-dur" title="Durée de la transition (secondes)"><input type="number" id="tr-dur" min="0" max="10" step="0.1" value="${tk.dur}"${cut ? ' disabled' : ''}> s</label></div>` : ''}
     <div class="mon-btns"><button class="btn sm" data-act="stop-all">■ Tout arrêter</button>
-    <label class="chk" title="Affiche la barre Formes (ajouter, dessiner, fusionner des formes) sous les écrans"><input type="checkbox" id="shapebar-on"${shapeBarOn ? ' checked' : ''}> Formes</label></div>`;
+    <label class="chk" title="Affiche la barre Formes (ajouter, dessiner, fusionner des formes) sous les écrans"><input type="checkbox" id="shapebar-on"${shapeBarOn ? ' checked' : ''}> Formes</label>
+    <label class="chk" title="Préparation et Sortie n'affichent que la partie de la composition où sont tes écrans (sans le noir autour). Ce qui part vers le mur ne change pas."><input type="checkbox" id="crop-on"${cropOn ? ' checked' : ''}> Recadrer</label></div>`;
   $('#mon-tag').textContent = live.test ? 'MIRE' : live.blackout ? 'NOIR' : '';
   applyShapeBar(); renderOutSel();
 }
@@ -1668,6 +1669,24 @@ function renderOutSel() {
 }
 /** Barre Formes sous les écrans : masquée par défaut, affichée par la case « Formes » (mémorisé). */
 let shapeBarOn = localStorage.getItem('regieLed.shapebar') === '1';
+/* Aperçus recadrés : Préparation et Sortie n'affichent que la partie utile de la composition (M.viewRect). Le rectangle est figé
+ * pendant qu'on glisse une forme ou qu'on dessine (sinon la vue bougerait sous la souris), et recalculé ensuite. */
+let cropOn = localStorage.getItem('regieLed.crop') !== '0', viewR = null, viewSig = '';
+function refreshViewRect(force = false) {
+  if (!force && (zDrag || drawing)) return false;
+  const r = cropOn ? M.viewRect(show) : { x: 0, y: 0, w: show.comp.w, h: show.comp.h }, sig = [r.x, r.y, r.w, r.h].join(',');
+  viewR = r; if (sig === viewSig) return false;
+  viewSig = sig; renderShapes(); return true;
+}
+const curView = () => viewR || { x: 0, y: 0, w: show.comp.w, h: show.comp.h };
+/** Point de la souris → px de la composition, d'après le viewBox du SVG survolé (aperçu recadré ou non, Mapping). */
+function svgPt(e, sv, clampIt = false) {
+  const r = sv.getBoundingClientRect(), vb = sv.viewBox?.baseVal, b = vb && vb.width ? vb : { x: 0, y: 0, width: show.comp.w, height: show.comp.h };
+  const x = b.x + (e.clientX - r.left) / Math.max(1, r.width) * b.width, y = b.y + (e.clientY - r.top) / Math.max(1, r.height) * b.height;
+  return clampIt ? [M.clamp(x, 0, show.comp.w), M.clamp(y, 0, show.comp.h)] : [x, y];
+}
+/** Taille d'un pixel écran en px de composition, pour ce SVG. */
+const svgUnit = sv => { const vb = sv.viewBox?.baseVal; return (vb && vb.width ? vb.width : show.comp.w) / Math.max(1, sv.getBoundingClientRect().width); };
 function applyShapeBar() { const b = $('#shapebar'); if (b) b.hidden = !shapeBarOn; }
 function setCell(layerId, col, clipId) { show.cells[layerId][col] = clipId; }
 function bindGrid() {
@@ -1810,6 +1829,10 @@ function bindGrid() {
     if (e.target.id === 'tr-dur') {                          // durée du fondu de « Envoyer »
       show.take = { ...(show.take || {}), mode: show.take?.mode && show.take.mode !== 'cut' ? show.take.mode : 'fade', dur: M.clamp(Math.round((+e.target.value || 0) * 10) / 10, 0, 10) };
       commit(); updatePlaying(); return;
+    }
+    if (e.target.id === 'crop-on') {                         // aperçus recadrés sur les écrans (affichage seulement)
+      cropOn = e.target.checked; try { localStorage.setItem('regieLed.crop', cropOn ? '1' : '0'); } catch { /* sans gravité */ }
+      refreshViewRect(true); return;
     }
     if (e.target.id !== 'shapebar-on') return;
     shapeBarOn = e.target.checked; try { localStorage.setItem('regieLed.shapebar', shapeBarOn ? '1' : '0'); } catch { /* sans gravité */ }
@@ -2883,7 +2906,7 @@ function bindResizers() {
     const k = g.dataset.grip, box = k === 'prep' ? '#mon-prep' : '#mon-out';
     dragOn(g, (st, e) => {
       if (!st) return { x0: e.clientX, y0: e.clientY, h: hOf(box) };
-      const dx = (e.clientX - st.x0) * 9 / 16, dy = e.clientY - st.y0;
+      const dx = (e.clientX - st.x0) / (+$(box).dataset.ar || 16 / 9), dy = e.clientY - st.y0;
       sizes[k] = clampH(st.h + (Math.abs(dx) > Math.abs(dy) ? dx : dy));
       applySizes();
     }, 'nwse-resize');
@@ -3277,7 +3300,7 @@ function renderDraw() {
   for (const sv of $$('.mon-ov, #st-in svg')) { sv.querySelector('.draw-g')?.remove(); sv.classList.toggle('drawing', !!drawing && sv === drawSvg()); }
   const sv = drawing && drawSvg();
   if (!sv) return;
-  const { comp } = show, u = comp.w / Math.max(1, sv.getBoundingClientRect().width), pts = drawing.pts;
+  const { comp } = show, u = svgUnit(sv), pts = drawing.pts;
   const g = document.createElementNS('http://www.w3.org/2000/svg', 'g'); g.setAttribute('class', 'draw-g');
   const hv = drawing.hover, last = pts[pts.length - 1];
   g.innerHTML = (drawing.guides || []).map(gd => gd.x != null ? `<line class="dr-g" x1="${gd.x}" y1="0" x2="${gd.x}" y2="${comp.h}"/>` : gd.y != null ? `<line class="dr-g" x1="0" y1="${gd.y}" x2="${comp.w}" y2="${gd.y}"/>` : `<line class="dr-g" x1="${gd.line[0][0]}" y1="${gd.line[0][1]}" x2="${gd.line[1][0]}" y2="${gd.line[1][1]}"/>`).join('')
@@ -3289,7 +3312,7 @@ function renderDraw() {
   sv.append(g);
 }
 function bindDraw() {
-  const pt = (e, sv) => { const r = sv.getBoundingClientRect(); return [M.clamp((e.clientX - r.left) / Math.max(1, r.width) * show.comp.w, 0, show.comp.w), M.clamp((e.clientY - r.top) / Math.max(1, r.height) * show.comp.h, 0, show.comp.h)]; };
+  const pt = (e, sv) => svgPt(e, sv, true);
   const onSvg = e => { const sv = drawing && drawSvg(); return sv && (e.target === sv || sv.contains(e.target)) ? sv : null; };
   document.addEventListener('pointerdown', e => {
     const sv = onSvg(e); if (!sv || e.button !== 0) return;
@@ -3315,7 +3338,7 @@ function bindDraw() {
     const sv = drawSvg(), down = drawing.down; drawing.down = null;
     if (!sv) return;
     if (drawing.moved) return renderDraw();                                   // fin d'un tracé continu : les points sont déjà là
-    const p = pt(e, sv), first = drawing.pts[0], tol = show.comp.w / Math.max(1, sv.getBoundingClientRect().width) * 12;   // ~12 px écran
+    const p = pt(e, sv), first = drawing.pts[0], tol = svgUnit(sv) * 12;   // ~12 px écran
     if (first && drawing.pts.length >= 3 && Math.hypot(p[0] - first[0], p[1] - first[1]) <= tol) return finishDraw();   // clic sur le 1er point : on ferme
     drawing.pts.push(drawSnap(down).p); drawing.guides = []; renderDraw(); renderShapeBar();
   });
@@ -3395,11 +3418,12 @@ function renderShapes() {
   for (const sv of $$('.mon-ov')) { sv.innerHTML = ''; sv.style.display = 'none'; }
   const host = shapeHost();
   if (!host || !shapesOn || tab !== 'regie') return;
-  const sv = host.querySelector('.mon-ov'), { comp } = show;
+  const sv = host.querySelector('.mon-ov');
   sv.style.display = ''; ovBox = ''; placeShapes();
-  sv.setAttribute('viewBox', `0 0 ${comp.w} ${comp.h}`);
+  const V = curView();
+  sv.setAttribute('viewBox', `${V.x} ${V.y} ${V.w} ${V.h}`);
   sv.setAttribute('preserveAspectRatio', 'none');
-  const u = comp.w / Math.max(1, sv.getBoundingClientRect().width);
+  const u = svgUnit(sv);
   let h = '';
   show.slices.forEach((z, i) => {
     if (zoneIsFull(z)) return;
@@ -3426,7 +3450,7 @@ function renderShapes() {
 }
 function bindShapes() {
   const mon = $('#monitor');
-  const pt = (e, sv) => { const r = sv.getBoundingClientRect(); return [(e.clientX - r.left) / r.width * show.comp.w, (e.clientY - r.top) / r.height * show.comp.h]; };
+  const pt = (e, sv) => svgPt(e, sv);
   mon.addEventListener('pointerdown', e => {
     if (drawing) return;
     const el = e.target.closest?.('[data-zone]'), z = el && zoneById(el.dataset.zone);
@@ -3501,7 +3525,7 @@ function bindShapes() {
     }
     clampZone(z); commit(); renderShapes(); mapping?.refresh(false);
   });
-  addEventListener('pointerup', () => { zDrag = null; });
+  addEventListener('pointerup', () => { if (zDrag) { zDrag = null; refreshViewRect(); } });
   addEventListener('resize', () => renderShapes());
   const droppable = e => ['application/x-led-media', 'application/x-led-ppt', 'application/x-led-doc', 'application/x-led-cam', 'application/x-led-pool', 'Files'].some(t => e.dataTransfer.types.includes(t));
   mon.addEventListener('dragover', e => {
@@ -3938,8 +3962,16 @@ function drawView(view, cv, other, zone, out) {
   const g = eng.canvas;
   if (g.width < w || g.height < h) { g.width = Math.max(g.width, w); g.height = Math.max(g.height, h); }
   if (view === 'retour') eng.presentRetour(w, h, out); else eng.present(view, w, h, zone ? { zone, fit: false } : {});
-  if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
-  cv.getContext('2d').drawImage(g, 0, g.height - h, w, h, 0, 0, w, h);
+  let sx = 0, sy = g.height - h, sw = w, sh = h;
+  if (view === 'comp' && (cv.id === 'preview' || cv.id === 'preview-prep')) {          // aperçu recadré sur les écrans
+    const V = curView(), k = w / show.comp.w;
+    sx = V.x * k; sy = g.height - h + V.y * k; sw = Math.max(2, V.w * k); sh = Math.max(2, V.h * k);
+  }
+  const cw = Math.round(sw), ch = Math.round(sh);
+  if (cv.width !== cw || cv.height !== ch) { cv.width = cw; cv.height = ch; }
+  const box = cv.parentElement, ar = (cw / ch).toFixed(4);
+  if (box && box.dataset.ar !== ar) { box.dataset.ar = ar; box.style.setProperty('--ar', ar); ovBox = ''; placeShapes(); }
+  cv.getContext('2d').drawImage(g, sx, sy, sw, sh, 0, 0, cw, ch);
 }
 let slowT = 0;
 /** Mac : toutes les 10 s, tant qu'un PowerPoint en direct est préparé ou à la sortie, sa fenêtre est remise sous le bord de l'écran
@@ -3957,6 +3989,7 @@ function pptKeepParked(now) {
 }
 function loop(t) {
   engLive = eng;
+  if (show) refreshViewRect();
   requestAnimationFrame(loop);
   regieFrames++;
   if (eng) {
