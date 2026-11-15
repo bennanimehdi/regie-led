@@ -1,0 +1,16 @@
+# Mises à jour proposées chaque lundi, en PR : elles passent les mêmes quality gates que tout le reste.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 5
+    groups:
+      outils:                       # outils de développement : une seule PR groupée
+        dependency-type: development
+        update-types: [minor, patch]
+    commit-message: { prefix: "Dépendances" }
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    commit-message: { prefix: "CI" }

@@ -1,8 +1,12 @@
 # Publication d'une version : pousser un tag `vX.Y.Z` (ou `vX.Y.Z-beta.N` → pré-version).
+#   0. gates : le commit du tag doit être dans main ET repasser toutes les quality gates (workflow « Quality gates ») ;
 #   1. une release GitHub est créée en brouillon ;
 #   2. macOS (dmg + zip, arm64 et x64) et Windows (installeur nsis x64) sont construits et envoyés dedans,
 #      avec latest-mac.yml / latest.yml pour les mises à jour automatiques ;
-#   3. la release est publiée (pré-version si le tag contient « beta », « alpha » ou « rc »).
+#      version stable (sans « beta/alpha/rc ») : la signature Apple (notarisée) et Windows est OBLIGATOIRE ;
+#   3. contrôle avant publication : 12 fichiers, et latest*.yml annoncent bien la version du tag ;
+#   4. la release est publiée (pré-version si le tag contient « beta », « alpha » ou « rc ») ;
+#   5. contrôle après publication : chaque fichier est téléchargeable par les utilisateurs.
 name: Publier une version
 
 on:
@@ -13,8 +17,36 @@ permissions:
   contents: write
 
 jobs:
+  dans-main:
+    name: G5 · Le tag vient de main
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Le commit du tag doit être dans main (déjà passé par une PR)
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error title=Tag refusé::Le tag $GITHUB_REF_NAME pointe sur un commit qui n'est pas dans main. Fusionner la PR d'abord, puis taguer main."
+            exit 1
+          fi
+      - name: La version du tag est celle de package.json
+        run: |
+          V="$(node -p "require('./package.json').version")"
+          if [ "v$V" != "$GITHUB_REF_NAME" ]; then echo "::error title=Version incohérente::package.json dit $V, le tag dit $GITHUB_REF_NAME."; exit 1; fi
+
+  gates:
+    name: Quality gates
+    uses: ./.github/workflows/quality-gates.yml
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+      pull-requests: write
+
   preparer:
     name: Créer la release (brouillon)
+    needs: [dans-main, gates]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,10 +80,45 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EP_GH_IGNORE_TIME: 'true'
         run: npx electron-builder --publish always
+      # Version stable : une application non signée est refusée (Gatekeeper sur Mac, SmartScreen sous Windows).
+      # Les bêtas restent autorisées sans signature (décision du 2026-11-11 : signature à la fin du développement).
+      - name: G5 · Signature obligatoire (version stable, Mac)
+        if: runner.os == 'macOS' && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha') && !contains(github.ref_name, 'rc')
+        run: |
+          for app in dist/mac*/*.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+            spctl -a -vvv -t exec "$app" || { echo "::error title=Signature Apple manquante::$app n'est pas signée Developer ID et notarisée : une version stable ne peut pas être publiée ainsi."; exit 1; }
+          done
+      - name: G5 · Signature obligatoire (version stable, Windows)
+        if: runner.os == 'Windows' && !contains(github.ref_name, 'beta') && !contains(github.ref_name, 'alpha') && !contains(github.ref_name, 'rc')
+        shell: pwsh
+        run: |
+          foreach ($f in Get-ChildItem dist\*.exe) {
+            $s = Get-AuthenticodeSignature $f.FullName
+            if ($s.Status -ne 'Valid') { Write-Output "::error title=Signature Windows manquante::$($f.Name) : $($s.Status). Une version stable ne peut pas être publiée sans signature."; exit 1 }
+          }
+
+  controler:
+    name: G5 · Contrôle de la release avant publication
+    needs: construire
+    runs-on: ubuntu-latest
+    steps:
+      - name: 12 fichiers, et les fichiers de mise à jour annoncent la bonne version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          V="${GITHUB_REF_NAME#v}"
+          N="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
+          gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+          [ "$N" = "12" ] || { echo "::error title=Release incomplète::$N fichiers au lieu de 12."; exit 1; }
+          mkdir -p maj && gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p 'latest*.yml' -D maj
+          for f in maj/latest.yml maj/latest-mac.yml; do
+            grep -q "^version: $V$" "$f" || { echo "::error title=Mise à jour automatique cassée::$f n'annonce pas la version $V."; cat "$f"; exit 1; }
+          done
 
   publier:
     name: Publier la release
-    needs: construire
+    needs: controler
     runs-on: ubuntu-latest
     steps:
       - name: Sortir la release du brouillon
@@ -61,3 +128,22 @@ jobs:
           PRE="--prerelease=false"; case "$GITHUB_REF_NAME" in *beta*|*alpha*|*rc*) PRE="--prerelease";; esac
           gh release edit "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft=false $PRE
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
+
+  apres-publication:
+    name: G6 · Téléchargements accessibles (après publication)
+    needs: publier
+    runs-on: ubuntu-latest
+    steps:
+      - name: Chaque fichier se télécharge sans compte GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          fail=0
+          for u in $(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].url'); do
+            code="$(curl -s -o /dev/null -w '%{http_code}' -L -r 0-0 "$u")"
+            echo "$code  $u"; case "$code" in 200|206) ;; *) fail=1;; esac
+          done
+          if [ $fail = 1 ]; then
+            echo "::error title=Téléchargement impossible::Au moins un fichier de la release ne se télécharge pas. Repasser la release en brouillon (gh release edit $GITHUB_REF_NAME --draft) le temps de corriger."
+            exit 1
+          fi

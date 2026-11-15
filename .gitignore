@@ -8,3 +8,6 @@ build/icons/
 # Système et journaux
 .DS_Store
 *.log
+# Résultats des tests de bout en bout
+test-results/
+playwright-report/
