@@ -20,15 +20,27 @@
     "dist": "electron-builder --publish never",
     "dist:mac": "electron-builder --mac --publish never",
     "dist:win": "electron-builder --win --publish never",
-    "test": "node tests/model.test.js"
+    "test": "node --test \"tests/*.test.js\"",
+    "test:coverage": "node --test --experimental-test-coverage --test-coverage-include=js/model.js --test-coverage-include=serve.js --test-coverage-lines=55 --test-coverage-branches=50 --test-coverage-functions=45 \"tests/*.test.js\"",
+    "check:syntax": "node scripts/check-syntax.js",
+    "lint": "eslint . --max-warnings 5",
+    "check:electron": "node scripts/check-electron-security.js",
+    "check:size": "node scripts/check-size.js",
+    "package:dir": "electron-builder --dir --publish never",
+    "e2e": "playwright test",
+    "gates": "npm run check:syntax && npm run lint && npm run test:coverage && npm run check:electron"
   },
   "dependencies": {
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
+    "@playwright/test": "^1.65.1",
     "electron": "^45.3.0",
     "electron-builder": "^26.18.0",
+    "eslint": "^9.39.5",
+    "globals": "^16.5.0",
     "pdfjs-dist": "4.10.38"
   },
   "build": {

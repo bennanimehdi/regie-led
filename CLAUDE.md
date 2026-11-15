@@ -25,15 +25,20 @@ Interface, commentaires et messages **en français**, ton simple et concret (il 
 ## Commandes
 
 ```bash
-npm test                      # tests du modèle (tests/model.test.js)
-node --check js/<fichier>.js  # syntaxe de chaque fichier modifié (pas de bundler, pas de lint)
+npm test                      # tests du modèle et du serveur local (tests/*.test.js, node --test)
+npm run gates                 # quality gates rapides : syntaxe, lint ESLint, tests + couverture, sécurité Electron
+npm run package:dir -- --mac --arm64 && npm run e2e   # app empaquetée + tests de bout en bout (Playwright, dossiers temporaires)
 node serve.js [port]          # version navigateur, http://localhost:4400 (Chrome)
 npm run electron              # application de bureau sur le code du dossier
 ```
 
+Quality gates (détail, seuils, conduite en cas d'échec : `docs/quality-gates.md`) : workflow « Quality gates » sur chaque
+PR et push sur `main`, sur Linux, Mac et Windows. `main` est protégée : **plus de push direct**, tout passe par une PR
+dont le contrôle `quality-gate` est vert.
+
 ## Vérifier un changement (obligatoire avant de dire « c'est fait »)
 
-1. `node --check` sur chaque fichier touché + `npm test`.
+1. `npm run gates` (syntaxe + lint + tests) ; si la régie ou Electron est touché, aussi `npm run e2e` sur l'app empaquetée.
 2. **Jamais sur les vraies données de Mehdi** : `data/` de ce dossier et `~/Documents/Régie LED/` sont réels. Tester sur une
    **copie** dans le scratchpad (rsync du dossier sans `node_modules`, `media` copié, `data/show.json` adapté), servie sur un
    port libre (4404…) via une entrée de `.claude/launch.json` du projet bennani-events-app, ouverte dans le navigateur intégré.
@@ -47,9 +52,12 @@ npm run electron              # application de bureau sur le code du dossier
 ## Publier une bêta (seulement quand Mehdi le demande)
 
 Version dans `package.json` **et** `package-lock.json` (racine + `packages[""]`), commit (auteur `mbennani.events@gmail.com`,
-message « Bêta x.y.z-beta.N : … » + liste des nouveautés), `git tag vX.Y.Z-beta.N`, push de `main` puis du tag
-(réessayer le push du tag s'il échoue « missing necessary objects »), suivre le workflow « Publier une version »
-(`~/.local/bin/gh run watch`), vérifier la release (pré-version, 12 fichiers). Donner ensuite les liens directs.
+message « Bêta x.y.z-beta.N : … » + liste des nouveautés) **sur une branche**, PR, attendre `quality-gate` vert
+(`~/.local/bin/gh pr checks --watch`), fusionner (`gh pr merge --squash`), puis `git tag vX.Y.Z-beta.N` **sur le commit de
+main** et push du tag (réessayer s'il échoue « missing necessary objects »). Le workflow « Publier une version » refuse un
+tag hors de `main` ou différent de `package.json`, repasse toutes les gates, contrôle les 12 fichiers et `latest*.yml`.
+Le suivre (`~/.local/bin/gh run watch`), puis donner les liens directs. Version stable (sans « beta ») : refusée tant que
+l'app n'est pas signée Apple + Windows.
 `gh` est dans `~/.local/bin/gh` (hors PATH).
 
 ## Diagnostiquer un PC
@@ -81,3 +89,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   avec ses chiffres à lui, puis seulement l'outil.
 - **2026-11-15 — Commandes shell avec `$$`.** Un script contenant `$$` (sélecteurs JS) a été refusé par le contrôle de
   sécurité du shell. Règle : écrire les patchs Python/JS dans un fichier du scratchpad et l'exécuter, plutôt qu'en heredoc.
+- **2026-11-15 — Tests de bout en bout sans toucher aux vraies données.** L'app lit `REGIE_LED_PROFILE` (profil, donc verrou
+  d'instance unique) et `REGIE_LED_DIR` (shows/médias). Règle : tout test qui lance Electron passe ces deux variables vers un
+  dossier temporaire ; ainsi il tourne même avec l'app installée ouverte. Le show n'est écrit qu'après une modification
+  (pas au premier lancement) : pour tester l'enregistrement, faire une vraie action (« ＋ Calque »).

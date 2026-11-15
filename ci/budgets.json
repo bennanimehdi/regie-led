@@ -1,0 +1,5 @@
+{
+  "_note": "Taille maximale de l application empaquetée, en Mo (dossier dist/mac-arm64 ou dist/win-unpacked). Mesuré le 2026-11-15 : Mac 263 Mo. Relever seulement dans une PR qui explique pourquoi.",
+  "mac": 290,
+  "win": 330
+}

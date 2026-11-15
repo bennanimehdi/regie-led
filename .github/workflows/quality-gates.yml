@@ -1,0 +1,137 @@
+# Quality gates de Régie LED : rien n'entre dans main, et aucune version n'est publiée, sans que TOUTES ces étapes soient vertes.
+# Le seul contrôle obligatoire dans la protection de main est « quality-gate » (il agrège tous les autres).
+# Détail des gates, seuils et conduite en cas d'échec : docs/quality-gates.md
+name: Quality gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:          # appelé par « Publier une version » avant toute construction
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  syntaxe-lint:
+    name: G1 · Syntaxe et lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Syntaxe (node --check sur chaque fichier)
+        run: npm run check:syntax
+      - name: Lint (0 erreur, avertissements plafonnés)
+        run: npm run lint
+
+  tests:
+    name: G2 · Tests et couverture (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]   # serveur local : chemins et fichiers différents selon le système
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Tests du modèle et du serveur local, couverture minimale
+        run: npm run test:coverage
+
+  securite:
+    name: G3 · Sécurité des dépendances et d'Electron
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write          # résumé de dependency-review en commentaire de PR
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nouvelles dépendances de la PR (vulnérabilités high/critical, licences)
+        if: github.event_name == 'pull_request'
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+          deny-licenses: GPL-3.0-only, GPL-3.0-or-later, AGPL-3.0-only, AGPL-3.0-or-later
+          comment-summary-in-pr: on-failure
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Toutes les dépendances (0 vulnérabilité high/critical)
+        run: npm audit --audit-level=high
+      - name: Réglages de sécurité des fenêtres + version d'Electron maintenue
+        run: npm run check:electron
+
+  codeql:
+    name: G3 · Analyse statique CodeQL
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: javascript-typescript
+          queries: security-extended
+          config: |
+            paths-ignore: [js/pdf.min.js, js/pdf.worker.min.js, node_modules, dist]
+      - uses: github/codeql-action/analyze@v3
+
+  application:
+    name: G4 · Application ${{ matrix.label }} (empaquetage, taille, tests de bout en bout)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, label: Mac, pack: --mac --arm64 }
+          - { os: windows-latest, label: Windows, pack: --win --x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - name: Empaqueter l'application (sans installeur, non signée)
+        run: npx electron-builder --dir ${{ matrix.pack }} --publish never
+        env: { CSC_IDENTITY_AUTO_DISCOVERY: 'false' }
+      - name: Taille dans le budget (ci/budgets.json)
+        run: npm run check:size
+      - name: Tests de bout en bout sur l'application empaquetée
+        run: npm run e2e
+      - name: Preuves en cas d'échec (vidéos, captures, traces)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-${{ matrix.label }}
+          path: |
+            test-results/
+            playwright-report/
+          retention-days: 14
+
+  quality-gate:
+    name: quality-gate
+    if: always()
+    needs: [syntaxe-lint, tests, securite, codeql, application]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Toutes les gates doivent être vertes
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: |
+          echo "::error title=Quality gate refusée::Au moins une gate a échoué. Ouvre le job en rouge ci-dessus ; la marche à suivre est dans docs/quality-gates.md"
+          echo '${{ toJSON(needs) }}'
+          exit 1
+      - run: echo "✅ Toutes les quality gates sont franchies."
