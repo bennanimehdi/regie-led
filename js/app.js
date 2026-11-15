@@ -7,6 +7,7 @@ import { initMapping } from './mapping.js';
 import { initStage3d } from './stage3d.js';
 import { startSender } from './relay.js';
 import { docPageUrl, FRAME_ANIMS } from './sources.js';
+import * as L from './lightfx.js';
 import { Meter, meterCtx } from './meter.js';
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -1228,6 +1229,8 @@ function renderLib() {
         <button data-new="countdown"><b>Compte à rebours</b></button>
         <button data-new="gen"><b>Effet visuel</b></button>
         <button data-new="frames"><b>Cadres des écrans</b><small>Contours lumineux animés autour de chaque écran</small></button>
+        <button data-new="light"><b>Effet lumière</b><small>Strobo, dimmer, dimmer déphasé, chenillard… sur tes écrans</small></button>
+        <button data-new="lightpack"><b>Pack d'effets lumière (${L.LFX_PACK.length})</b><small>Tous les effets lumière prêts à jouer, d'un coup</small></button>
       </div></div></div>
     <div id="lib-selbar"></div>
     <div class="lib-list">${poolSec}${cams}<div class="lib-sec"><span>Fichiers</span></div>${media.length || pres.length || docList.length ? libSorted().map(x => (x.p ? presItem(x.p) : x.d ? docItem(x.d) : item(x.m))).join('') : `<p class="empty">${perShowFiles() ? 'La médiathèque de ce show est vide.' : 'Aucun média pour l\'instant.'}<br>Clique sur « Importer » ou glisse ici tes vidéos (mp4, mov, webm), tes images, ou un PowerPoint, Word, Excel ou PDF.${perShowFiles() && mediaAll.length + presAll.length + docAll.length ? '<br>« Importer → Fichiers déjà importés… » reprend un fichier déjà sur cet ordinateur.' : ''}</p>`}</div>
@@ -1418,6 +1421,11 @@ function bindLib() {
     if (nw === 'camera') addToPool(M.newClip('camera'));
     if (nw === 'gen') addToPool(M.newClip('gen'));
     if (nw === 'frames') { addToPool(M.newClip('gen', { name: 'Cadres des écrans', kind: 'cadres' })); toast('« Cadres des écrans » ajouté à la médiathèque : glisse-le sur le calque du haut, puis règle couleurs et animation à droite.'); }
+    if (nw === 'light') { addToPool(M.newClip('gen', { name: 'Strobo', kind: 'lumiere', ...L.lfxSettings('strobe') }), true); toast('« Effet lumière » ajouté : glisse-le sur le calque du haut, puis choisis l\'effet à droite (strobo, dimmer, chenillard…).'); }
+    if (nw === 'lightpack') {
+      for (const [name, fx, extra] of L.LFX_PACK) addToPool(M.newClip('gen', { name, kind: 'lumiere', ...L.lfxSettings(fx, extra) }), true);
+      toast(`${L.LFX_PACK.length} effets lumière ajoutés à la médiathèque : glisse-les sur le calque du haut, une case par effet.`);
+    }
     if (nw === 'screen') addToPool(M.newClip('screen'));
     const poolRen = e.target.closest('[data-ren-pool]')?.dataset.renPool, poolDel = e.target.closest('[data-del-pool]')?.dataset.delPool;
     if (poolRen) { const c = show.clips[poolRen]; const n = c && await askText('Nom de l\'élément', clipLabel(c), { max: 60 }); if (n && n.trim()) { c.name = n.trim().slice(0, 60); commit(); renderLib(); renderInspector(); } return; }
@@ -1954,7 +1962,44 @@ function clipInspector(c) {
     h += fSelect('clip', 'bg', 'Fond', c.bg, [['none', 'Transparent'], ['bar', 'Bandeau derrière le texte'], ['full', 'Fond plein']], true);
     if (c.bg !== 'none') h += fColor('clip', 'bgColor', 'Couleur du fond', c.bgColor) + fRange('clip', 'bgAlpha', 'Opacité du fond', c.bgAlpha, 0, 1, 0.01);
   }
-  if (c.type === 'gen' && c.kind === 'cadres') {
+  if (c.type === 'gen' && c.kind === 'lumiere') {
+    for (const [k, v] of Object.entries(L.LFX_DEFAULT)) if (c[k] === undefined) c[k] = Array.isArray(v) ? [] : v;
+    const want = new Set(c.frameZones || []), on = show.slices.filter(z => z.on), fx = c.lfx;
+    const is = (...ids) => ids.includes(fx), spatial = !!L.LFX_SPATIAL[fx];
+    h += fSelect('clip', 'kind', 'Motif', c.kind, M.GENS, true);
+    const groups = [...new Set(L.LFX.map(x => x[2]))];
+    h += `<label class="f"><span>Effet</span><select data-s="clip" data-k="lfx" data-re="1">${groups.map(g => `<optgroup label="${esc(g)}">${L.LFX.filter(x => x[2] === g).map(([id, txt]) => `<option value="${id}"${id === fx ? ' selected' : ''}>${esc(txt)}</option>`).join('')}</optgroup>`).join('')}</select></label>`;
+    if (!is('blackout')) {
+      h += fSelect('clip', 'lfxMode', 'Rendu', c.lfxMode, L.LFX_MODES, true);
+      if (c.lfxMode !== 'image' && !is('colorStep', 'rainbow')) h += fColor('clip', 'colorA', 'Couleur', c.colorA);
+      if (is('colorStep')) {
+        h += fSelect('clip', 'lfxNCol', 'Nombre de couleurs', c.lfxNCol, [[2, '2'], [3, '3'], [4, '4']], true);
+        ['colorA', 'colorB', 'colorC', 'colorD'].slice(0, c.lfxNCol).forEach((k, i) => { h += fColor('clip', k, 'Couleur ' + (i + 1), c[k]); });
+        h += fRange('clip', 'lfxFade', 'Fondu entre couleurs', c.lfxFade, 0, 1, 0.01);
+      }
+      h += fRange('clip', 'lfxLevel', is('dimmer') ? 'Niveau' : 'Intensité max', c.lfxLevel, 0, 1, 0.01);
+    }
+    if (!is('dimmer', 'blackout')) {
+      h += `<h4>Tempo</h4>` + fCheck('clip', 'lfxSync', 'Suivre le tempo (BPM, bouton Tap)', c.lfxSync, true);
+      h += c.lfxSync ? fSelect('clip', 'lfxBeats', 'Un cycle dure', c.lfxBeats, L.LFX_BEATS) : fRange('clip', 'lfxHz', 'Cycles par seconde', c.lfxHz, 0.05, 20, 0.05, 'num');
+    }
+    if (is('strobe', 'strobeRandom', 'strobeChase', 'strobeAlt')) h += fRange('clip', 'lfxDuty', 'Durée du flash', c.lfxDuty, 0.02, 0.95, 0.01);
+    if (is('blinder')) h += fRange('clip', 'lfxDecay', 'Longueur de l\'extinction', c.lfxDecay, 0, 1, 0.01);
+    if (is('wave', 'phase')) h += fSelect('clip', 'lfxShape', 'Forme de l\'onde', c.lfxShape, L.LFX_SHAPES);
+    if (is('wave', 'phase', 'breath', 'chase', 'pingpong', 'fill', 'random', 'twinkle')) h += fRange('clip', 'lfxMin', 'Intensité min (fond)', c.lfxMin, 0, 1, 0.01);
+    if (is('chase', 'pingpong')) h += fRange('clip', 'lfxTrail', 'Traîne', c.lfxTrail, 0, 1, 0.01);
+    if (is('strobeRandom', 'random')) h += fRange('clip', 'lfxDensity', 'Part d\'écrans allumés', c.lfxDensity, 0.05, 1, 0.01);
+    if (spatial && !is('iris')) h += fSelect('clip', 'lfxDir', 'Sens', c.lfxDir, L.LFX_DIRS);
+    if (is('sweep')) h += fRange('clip', 'lfxWidth', 'Largeur de la barre', c.lfxWidth, 0.02, 1, 0.01);
+    if (is('stripes')) h += fRange('clip', 'lfxDensity', 'Nombre de rayures', c.lfxDensity, 0, 1, 0.01);
+    const usesOrder = is('strobe', 'strobeChase', 'strobeAlt', 'blinder', 'wave', 'phase', 'breath', 'chase', 'pingpong', 'fill', 'colorStep', 'rainbow') || spatial;
+    if (usesOrder) {
+      h += `<h4>Entre les écrans</h4>` + fSelect('clip', 'lfxOrder', 'Ordre des écrans', c.lfxOrder, L.LFX_ORDERS);
+      if (!is('strobeChase', 'strobeAlt', 'chase', 'pingpong', 'fill')) h += fRange('clip', 'lfxSpread', 'Décalage (déphasage)', c.lfxSpread, 0, 360, 1, 'deg');
+    }
+    h += `<h4>Écrans concernés</h4><div class="frame-zones">${on.map(z => `<label class="f chk"><input type="checkbox" data-frame-zone="${esc(z.id)}"${!want.size || want.has(z.id) ? ' checked' : ''}><span>${esc(z.name)}</span></label>`).join('')}</div>
+      <p class="note">Chaque écran est traité comme un projecteur. Pose cet effet sur le calque du haut (sans zone) : il agit sur les vidéos du dessous. « Décalage » 0° = tous les écrans ensemble, 360° = décalés régulièrement sur tout le cycle, dans l'ordre choisi.</p>`;
+  } else if (c.type === 'gen' && c.kind === 'cadres') {
     for (const [k, v] of Object.entries(M.FRAME_DEFAULT)) if (c[k] === undefined) c[k] = Array.isArray(v) ? [] : v;
     const want = new Set(c.frameZones || []), on = show.slices.filter(z => z.on);
     h += fSelect('clip', 'kind', 'Motif', c.kind, M.GENS, true);
@@ -1963,6 +2008,7 @@ function clipInspector(c) {
     if (['comete', 'degrade'].includes(c.frameAnim)) h += fColor('clip', 'colorB', c.frameAnim === 'comete' ? 'Couleur de la traîne' : 'Couleur 2', c.colorB);
     h += fRange('clip', 'frameThick', 'Épaisseur (px)', c.frameThick, 1, 120, 1, 'num') + fRange('clip', 'frameGlow', 'Lueur (px)', c.frameGlow, 0, 120, 1, 'num');
     h += fRange('clip', 'frameRound', 'Coins arrondis (px)', c.frameRound, 0, 300, 1, 'num') + fRange('clip', 'frameInset', 'Retrait du bord (px)', c.frameInset, 0, 200, 1, 'num');
+    h += fCheck('clip', 'frameClip', 'Masquer ce qui dépasse du cadre (coins et retrait en noir)', c.frameClip);
     if (c.frameAnim !== 'fixe') h += fRange('clip', 'speed', 'Vitesse', c.speed, 0, 4, 0.05, 'x');
     if (['comete', 'pointilles'].includes(c.frameAnim)) h += fRange('clip', 'density', c.frameAnim === 'comete' ? 'Nombre de comètes' : 'Densité', c.density, 1, 6, 1, 'num');
     if (c.frameAnim !== 'fixe') h += fCheck('clip', 'sync', 'Suivre le tempo (BPM)', c.sync);
@@ -2150,13 +2196,25 @@ function bindInspector() {
     }
     const t = e.target, s = t.dataset.s, k = t.dataset.k;
     if (!s) return;
+    if (s === 'clip' && k === 'kind' && t.value === 'lumiere') {             // passage en « Effets lumière » : réglages de départ
+      const c = show.clips[sel?.id]; if (c) { Object.assign(c, L.lfxSettings('strobe')); if (/^Effet/.test(c.name)) c.name = 'Strobo'; commit(); }
+    }
+    if (s === 'clip' && k === 'lfx') {                                         // autre effet : ses réglages de départ, et son nom si l'ancien était automatique
+      const c = show.clips[sel?.id];
+      if (c) {
+        const labels = new Set([...L.LFX.map(x => x[1]), ...L.LFX_PACK.map(x => x[0]), 'Effet lumière', 'Strobo']);
+        Object.assign(c, L.LFX_EFFECT_DEFAULTS[t.value] || {});
+        if (labels.has(c.name) || /^Effet/.test(c.name)) c.name = L.LFX.find(x => x[0] === t.value)?.[1].replace(/ \(.*\)$/, '') || c.name;
+        commit();
+      }
+    }
     if (s === 'clip' && k === 'kind' && t.value === 'cadres') {               // passage en « Cadres » : réglages de départ
       const c = show.clips[sel?.id]; if (c) { for (const [kk, v] of Object.entries(M.FRAME_DEFAULT)) c[kk] = Array.isArray(v) ? [] : v; if (/^Effet/.test(c.name)) c.name = 'Cadres des écrans'; commit(); }
     }
     if (t.dataset.re) renderInspector();
     if (s === 'cue') renderCues();
     else if (s === 'layer' && (k === 'name' || k === 'zone')) { renderGrid(); renderCues(); }
-    else if (s === 'clip' && ['name', 'text', 'color', 'mode', 'kind', 'colorA', 'colorB', 'cdMin', 'cdMode', 'cdTime', 'retour'].includes(k)) { renderGrid(); renderCues(); if (show.pool.includes(sel?.id)) renderLib(); }
+    else if (s === 'clip' && ['name', 'text', 'color', 'mode', 'kind', 'lfx', 'colorA', 'colorB', 'cdMin', 'cdMode', 'cdTime', 'retour'].includes(k)) { renderGrid(); renderCues(); if (show.pool.includes(sel?.id)) renderLib(); }
   });
   // Diaporama : liste « Contenu » (monter / descendre / retirer, réordonner en glissant, dépôt de médias depuis la médiathèque).
   const ssClip = () => (sel?.kind === 'clip' && show.clips[sel.id]?.type === 'slideshow' ? show.clips[sel.id] : null);

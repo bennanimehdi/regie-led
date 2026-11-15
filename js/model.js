@@ -25,11 +25,11 @@ export const FITS = [['cover', 'Remplir (rogner)'], ['contain', 'Ajuster (entier
 export const MIRRORS = [[0, 'Aucun'], [1, 'Gauche ↔ droite'], [2, 'Haut ↕ bas'], [3, 'Quatre coins'], [4, 'Kaléidoscope']];
 export const STROBES = [[0, 'Arrêté'], [1, '1 par temps'], [2, '2 par temps'], [4, '4 par temps'], [8, '8 par temps']];
 export const GENS = [
-  ['cadres', 'Cadres des écrans (contours lumineux)'], ['uni', 'Couleur unie'], ['degrade', 'Dégradé animé'], ['barres', 'Bandes verticales'], ['lignes', 'Bandes horizontales'],
+  ['cadres', 'Cadres des écrans (contours lumineux)'], ['lumiere', 'Effets lumière (strobo, dimmer, chenillard…)'], ['uni', 'Couleur unie'], ['degrade', 'Dégradé animé'], ['barres', 'Bandes verticales'], ['lignes', 'Bandes horizontales'],
   ['plasma', 'Plasma'], ['tunnel', 'Cercles'], ['damier', 'Damier'], ['balayage', 'Balayage'], ['neige', 'Neige'], ['flash', 'Flash au tempo'],
 ];
 /** Réglages par défaut de l'effet « Cadres des écrans » (px de la composition ; frameZones vide = toutes les zones actives). */
-export const FRAME_DEFAULT = { frameAnim: 'comete', frameThick: 14, frameGlow: 22, frameRound: 28, frameInset: 4, frameZones: [], colorA: '#ffd36b', colorB: '#ff6a00', density: 1, speed: 1 };
+export const FRAME_DEFAULT = { frameAnim: 'comete', frameThick: 14, frameGlow: 22, frameRound: 28, frameInset: 4, frameClip: false, frameZones: [], colorA: '#ffd36b', colorB: '#ff6a00', density: 1, speed: 1 };
 export const FONTS = ['Helvetica Neue', 'Arial', 'Arial Black', 'Avenir Next', 'Futura', 'Impact', 'Georgia', 'Didot', 'Baskerville',
   'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Courier New', 'Geeza Pro', 'Al Nile', 'Damascus', 'Baghdad'];
 

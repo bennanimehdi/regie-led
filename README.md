@@ -122,6 +122,24 @@ dessous). Il suit la forme de l'écran (rectangle à coins arrondis, losange, ce
 - Code : `FRAG_FRAMES` (engine.js, distance signée boîte arrondie / polygone, 16 zones et 256 points au plus), `drawFrames` +
   `FRAME_ANIMS` (sources.js), `FRAME_DEFAULT` (model.js). `zoneRect` renvoie null pour cet effet : jamais cadré dans une zone.
 
+## Effets lumière (strobo, dimmers, chenillards…)
+
+Médiathèque → Créer → **Effet lumière** (un effet) ou **Pack d'effets lumière** (29 effets prêts à jouer, d'un coup). À poser sur
+le **calque du haut** : chaque écran (zone) est traité comme un projecteur, avec sa propre intensité.
+
+- **Stroboscopes** : strobo, strobo aléatoire (orage), strobo chenillard, strobo alterné, blinder (flash puis extinction lente).
+- **Dimmers** : dimmer fixe, dimmer en onde (sinus, triangle, scie, carré), **dimmer déphasé**, respiration, noir sec.
+- **Chenillards** : chenillard (avec traîne), ping-pong, remplissage, aléatoire au tempo, scintillement.
+- **Couleurs** : couleurs au tempo (2 à 4 couleurs, fondu), arc-en-ciel.
+- **Dans chaque écran** : balayage (barre de lumière), volet, rayures qui défilent, iris, rideau.
+- **Rendu** : sur l'image (la vidéo du dessous s'allume / s'éteint), couleur par-dessus l'image, ou couleur sur fond noir.
+- **Tempo** : un cycle = de 1/16 de temps à 4 mesures (BPM, bouton Tap), ou en cycles par seconde.
+- **Entre les écrans** : ordre (gauche → droite, droite → gauche, centre → bords, bords → centre, haut → bas, liste, hasard) et
+  **décalage** 0–360° (0 = tous ensemble, 360° = régulièrement décalés sur le cycle) ; **Écrans concernés** : cases par zone.
+- Code : `js/lightfx.js` calcule intensité / couleur / phase de chaque écran (fonction pure du temps, testée dans
+  `tests/lightfx.test.js`) ; `FRAG_LIGHT` (engine.js) ne fait que peindre ; `drawLight` (sources.js). Le hasard est
+  déterministe : régie et sortie affichent la même chose.
+
 ## Mapping en mètres : la composition = le mur vu de face
 
 La **composition** est le rectangle qui entoure tous les écrans, vus du public (central, latéraux, jupe, morceaux éparpillés,

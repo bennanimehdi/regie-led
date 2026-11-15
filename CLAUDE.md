@@ -89,6 +89,9 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   avec ses chiffres à lui, puis seulement l'outil.
 - **2026-11-15 — Commandes shell avec `$$`.** Un script contenant `$$` (sélecteurs JS) a été refusé par le contrôle de
   sécurité du shell. Règle : écrire les patchs Python/JS dans un fichier du scratchpad et l'exécuter, plutôt qu'en heredoc.
+- **2026-11-15 — Test lancé sur les vraies données.** Pour vérifier le masque des cadres, la régie a été servie depuis ce
+  dossier (port 4400) et un clip de test a été enregistré dans le vrai `data/show.json` (retiré ensuite). Règle : lire ce
+  fichier **avant** d'ouvrir la régie, et ne jamais démarrer l'entrée `regie-led` (4400) pour tester : toujours une copie.
 - **2026-11-15 — Tests de bout en bout sans toucher aux vraies données.** L'app lit `REGIE_LED_PROFILE` (profil, donc verrou
   d'instance unique) et `REGIE_LED_DIR` (shows/médias). Règle : tout test qui lance Electron passe ces deux variables vers un
   dossier temporaire ; ainsi il tourne même avec l'app installée ouverte. Le show n'est écrit qu'après une modification
