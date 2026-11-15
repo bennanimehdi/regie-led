@@ -92,6 +92,10 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-11-15 — Test lancé sur les vraies données.** Pour vérifier le masque des cadres, la régie a été servie depuis ce
   dossier (port 4400) et un clip de test a été enregistré dans le vrai `data/show.json` (retiré ensuite). Règle : lire ce
   fichier **avant** d'ouvrir la régie, et ne jamais démarrer l'entrée `regie-led` (4400) pour tester : toujours une copie.
+- **2026-11-15 — Ajouter « en masse » sans demander.** Le pack d'effets lumière versait 29 clips d'un coup dans la
+  médiathèque ; Mehdi a trouvé ça envahissant. Règle : tout ajout de plusieurs éléments passe par une fenêtre de choix,
+  rien de coché au départ. Au passage : une classe CSS de ligne (`.pick`) posée aussi sur la fenêtre la mettait en ligne ;
+  styler une ligne par son conteneur (`.pick-list .pick`).
 - **2026-11-15 — Tests de bout en bout sans toucher aux vraies données.** L'app lit `REGIE_LED_PROFILE` (profil, donc verrou
   d'instance unique) et `REGIE_LED_DIR` (shows/médias). Règle : tout test qui lance Electron passe ces deux variables vers un
   dossier temporaire ; ainsi il tourne même avec l'app installée ouverte. Le show n'est écrit qu'après une modification

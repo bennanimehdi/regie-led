@@ -570,6 +570,33 @@ function pickMedia(title, btn) {
   });
 }
 
+/** Choix des effets lumière à ajouter (rien de coché au départ). Renvoie les entrées choisies de L.LFX_PACK (vide si annulé). */
+function pickLightEffects() {
+  return new Promise(resolve => {
+    const groupOf = fx => L.LFX.find(x => x[0] === fx)?.[2] || 'Autres', groups = [...new Set(L.LFX_PACK.map(([, fx]) => groupOf(fx)))];
+    const have = new Set(show.pool.map(id => show.clips[id]).filter(c => c?.kind === 'lumiere').map(c => c.name));
+    const row = ([name, fx], i) => `<label class="pick"><input type="checkbox" value="${i}"><b>${esc(name)}</b><small>${have.has(name) ? 'déjà dans la médiathèque' : esc(L.LFX.find(x => x[0] === fx)?.[1] || '')}</small></label>`;
+    const d = openBox(`<h3>Effets lumière</h3><p>Coche les effets à ajouter à la médiathèque.</p>
+      <div class="pick-list">${groups.map(g => `<div class="pick-group"><span>${esc(g)}</span><button class="btn sm" data-grp="${esc(g)}">Tout</button></div>`
+        + L.LFX_PACK.map((e, i) => (groupOf(e[1]) === g ? row(e, i) : '')).join('')).join('')}</div>
+      <div class="row"><button class="btn gold" data-ok="1" disabled>Ajouter</button><button class="btn" data-cancel="1">Annuler</button></div>`, 'pick');
+    const ok = d.querySelector('[data-ok]'), boxes = () => [...d.querySelectorAll('.pick input')];
+    const count = () => { const n = boxes().filter(b => b.checked).length; ok.disabled = !n; ok.textContent = n ? `Ajouter (${n})` : 'Ajouter'; };
+    const close = v => { d.remove(); resolve(v); };
+    d.addEventListener('change', count);
+    d.addEventListener('click', e => {
+      const g = e.target.closest('[data-grp]')?.dataset.grp;
+      if (g) {                                            // « Tout » : coche le groupe (ou le décoche s'il est déjà tout coché)
+        const bs = boxes().filter(b => groupOf(L.LFX_PACK[+b.value][1]) === g), all = bs.every(b => b.checked);
+        bs.forEach(b => { b.checked = !all; }); count(); return;
+      }
+      if (e.target.closest('[data-ok]')) close(boxes().filter(b => b.checked).map(b => L.LFX_PACK[+b.value]));
+      else if (e.target.closest('[data-cancel]')) close([]);
+      else if (e.target === d) resolve([]);               // fermé par un clic à côté (openBox retire la fenêtre)
+    });
+  });
+}
+
 /* ---------- capture d'une source externe → fichier dans la médiathèque ---------- */
 const pad2 = n => String(n).padStart(2, '0');
 /** Format d'enregistrement : MP4 (H.264) quand Chrome sait l'écrire, sinon WebM. */
@@ -1230,7 +1257,7 @@ function renderLib() {
         <button data-new="gen"><b>Effet visuel</b></button>
         <button data-new="frames"><b>Cadres des écrans</b><small>Contours lumineux animés autour de chaque écran</small></button>
         <button data-new="light"><b>Effet lumière</b><small>Strobo, dimmer, dimmer déphasé, chenillard… sur tes écrans</small></button>
-        <button data-new="lightpack"><b>Pack d'effets lumière (${L.LFX_PACK.length})</b><small>Tous les effets lumière prêts à jouer, d'un coup</small></button>
+        <button data-new="lightpack"><b>Choisir des effets lumière…</b><small>${L.LFX_PACK.length} effets prêts à jouer : coche ceux à ajouter</small></button>
       </div></div></div>
     <div id="lib-selbar"></div>
     <div class="lib-list">${poolSec}${cams}<div class="lib-sec"><span>Fichiers</span></div>${media.length || pres.length || docList.length ? libSorted().map(x => (x.p ? presItem(x.p) : x.d ? docItem(x.d) : item(x.m))).join('') : `<p class="empty">${perShowFiles() ? 'La médiathèque de ce show est vide.' : 'Aucun média pour l\'instant.'}<br>Clique sur « Importer » ou glisse ici tes vidéos (mp4, mov, webm), tes images, ou un PowerPoint, Word, Excel ou PDF.${perShowFiles() && mediaAll.length + presAll.length + docAll.length ? '<br>« Importer → Fichiers déjà importés… » reprend un fichier déjà sur cet ordinateur.' : ''}</p>`}</div>
@@ -1423,8 +1450,9 @@ function bindLib() {
     if (nw === 'frames') { addToPool(M.newClip('gen', { name: 'Cadres des écrans', kind: 'cadres' })); toast('« Cadres des écrans » ajouté à la médiathèque : glisse-le sur le calque du haut, puis règle couleurs et animation à droite.'); }
     if (nw === 'light') { addToPool(M.newClip('gen', { name: 'Strobo', kind: 'lumiere', ...L.lfxSettings('strobe') }), true); toast('« Effet lumière » ajouté : glisse-le sur le calque du haut, puis choisis l\'effet à droite (strobo, dimmer, chenillard…).'); }
     if (nw === 'lightpack') {
-      for (const [name, fx, extra] of L.LFX_PACK) addToPool(M.newClip('gen', { name, kind: 'lumiere', ...L.lfxSettings(fx, extra) }), true);
-      toast(`${L.LFX_PACK.length} effets lumière ajoutés à la médiathèque : glisse-les sur le calque du haut, une case par effet.`);
+      const chosen = await pickLightEffects();
+      for (const [name, fx, extra] of chosen) addToPool(M.newClip('gen', { name, kind: 'lumiere', ...L.lfxSettings(fx, extra) }), true);
+      if (chosen.length) toast(`${chosen.length} effet${chosen.length > 1 ? 's' : ''} lumière ajouté${chosen.length > 1 ? 's' : ''} : glisse-les sur le calque du haut, une case par effet.`);
     }
     if (nw === 'screen') addToPool(M.newClip('screen'));
     const poolRen = e.target.closest('[data-ren-pool]')?.dataset.renPool, poolDel = e.target.closest('[data-del-pool]')?.dataset.delPool;

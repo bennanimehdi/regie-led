@@ -124,7 +124,8 @@ dessous). Il suit la forme de l'écran (rectangle à coins arrondis, losange, ce
 
 ## Effets lumière (strobo, dimmers, chenillards…)
 
-Médiathèque → Créer → **Effet lumière** (un effet) ou **Pack d'effets lumière** (29 effets prêts à jouer, d'un coup). À poser sur
+Médiathèque → Créer → **Effet lumière** (un effet) ou **Choisir des effets lumière…** (29 effets prêts à jouer : on coche ceux
+à ajouter, par groupe ou un par un ; rien n'est coché au départ). À poser sur
 le **calque du haut** : chaque écran (zone) est traité comme un projecteur, avec sa propre intensité.
 
 - **Stroboscopes** : strobo, strobo aléatoire (orage), strobo chenillard, strobo alterné, blinder (flash puis extinction lente).

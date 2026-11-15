@@ -160,11 +160,13 @@ body.resizing { cursor: col-resize; user-select: none; }
 /* sélecteur de médias (fenêtre) */
 .modal-box.pick { width: min(620px, 92vw); }
 .pick-list { max-height: 55vh; overflow-y: auto; margin: 4px 0 12px; border: 1px solid var(--line); border-radius: 8px; padding: 4px; }
-.pick { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
-.pick:hover { background: var(--panel2); } .pick input { accent-color: var(--gold); width: 15px; height: 15px; margin: 0; }
-.pick b { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pick-list .pick { display: flex; align-items: center; gap: 10px; padding: 5px 6px; border-radius: 6px; cursor: pointer; }
+.pick-list .pick:hover { background: var(--panel2); } .pick-list .pick input { accent-color: var(--gold); width: 15px; height: 15px; margin: 0; }
+.pick-list .pick b { font-weight: 600; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pick-list .lib-th { width: 56px; }
-.pick small { color: var(--mut); font-size: 11px; margin-left: auto; white-space: nowrap; }
+.pick-group { display: flex; align-items: center; justify-content: space-between; padding: 8px 6px 3px; color: var(--gold); font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em; }
+.pick-group:first-child { padding-top: 3px; }
+.pick-list .pick small { color: var(--mut); font-size: 11px; margin-left: auto; white-space: nowrap; }
 /* capture d'une source externe */
 .modal-box.cap { width: min(640px, 94vw); }
 .cap-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 8px 0; }
