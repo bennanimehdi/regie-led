@@ -138,6 +138,8 @@ le **calque du haut** : chaque écran (zone) est traité comme un projecteur, av
 - **Tempo** : un cycle = de 1/16 de temps à 4 mesures (BPM, bouton Tap), ou en cycles par seconde.
 - **Entre les écrans** : ordre (gauche → droite, droite → gauche, centre → bords, bords → centre, haut → bas, liste, hasard) et
   **décalage** 0–360° (0 = tous ensemble, 360° = régulièrement décalés sur le cycle) ; **Écrans concernés** : cases par zone.
+- **S'arrêter au bord des cadres** (coché par défaut) : sur un écran entouré par un « Cadres des écrans » en cours, l'effet
+  prend les mêmes coins arrondis et le même retrait, et ne déborde pas du cadre (`activeFrames` dans sources.js).
 - Code : `js/lightfx.js` calcule intensité / couleur / phase de chaque écran (fonction pure du temps, testée dans
   `tests/lightfx.test.js`) ; `FRAG_LIGHT` (engine.js) ne fait que peindre ; `drawLight` (sources.js). Le hasard est
   déterministe : régie et sortie affichent la même chose.

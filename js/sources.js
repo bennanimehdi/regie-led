@@ -349,6 +349,19 @@ function setZoneGeom(gl, u, g) {
 }
 
 const LFX_MODE_IDX = { image: 0, color: 1, solo: 2 }, LFX_DIR_IDX = { h: 0, h2: 1, v: 2, v2: 3 };
+/** Cadres des écrans en cours dans ce moteur : pour chaque écran entouré, {round, inset} (px) du cadre — le plus grand si plusieurs. */
+function activeFrames(eng) {
+  const out = new Map(), show = eng.show;
+  for (const layer of eng.layers?.() || []) {
+    const c = show.clips[eng.rt?.[layer.id]?.cur?.clipId];
+    if (!c || c.type !== 'gen' || c.kind !== 'cadres' || layer.mute) continue;
+    for (const z of chosenZones(show, c)) {
+      const o = out.get(z.id) || { round: 0, inset: 0 };
+      out.set(z.id, { round: Math.max(o.round, Math.max(0, +c.frameRound || 0)), inset: Math.max(o.inset, +c.frameInset || 0) });
+    }
+  }
+  return out;
+}
 /** Effets lumière : intensité / couleur / phase de chaque écran (js/lightfx.js), peintes par le shader « light ». */
 function drawLight(eng, c, now, env, W, H, src) {
   const gl = eng.gl, show = eng.show, comp = show.comp, p = eng.use('light'), u = p.u;
@@ -363,6 +376,8 @@ function drawLight(eng, c, now, env, W, H, src) {
   if (zs.length) {
     setZoneGeom(gl, u, zoneGeom(zs));
     gl.uniform1fv(u['u_zI[0]'], st.map(s => s.I)); gl.uniform1fv(u['u_zph[0]'], st.map(s => s.ph)); gl.uniform3fv(u['u_zcol[0]'], st.flatMap(s => s.rgb));
+    const fr = c.lfxFrames === false ? new Map() : activeFrames(eng);          // « S'arrêter au bord des cadres » (coché par défaut)
+    gl.uniform1fv(u['u_zround[0]'], zs.map(z => fr.get(z.id)?.round || 0)); gl.uniform1fv(u['u_zinset[0]'], zs.map(z => fr.get(z.id)?.inset || 0));
   }
   eng.quad();
 }
