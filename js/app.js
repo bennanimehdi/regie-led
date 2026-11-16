@@ -2623,9 +2623,35 @@ const jr = { id: new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-'), q:
 function jrAdd(k, d) { if (jr.q.length < 5000) jr.q.push({ t: new Date().toISOString().slice(11, 23), k, ...d }); }
 function jrFlush(beacon) {
   if (!jr.q.length) return;
-  const body = jr.q.splice(0).map(e => JSON.stringify(e)).join('\n') + '\n', url = '/api/journal?id=' + jr.id;
+  const lines = jr.q.splice(0), body = lines.map(e => JSON.stringify(e)).join('\n') + '\n', url = '/api/journal?id=' + jr.id;
+  if (window.regieDesktop?.journal) {                       // application de bureau : écrit directement, sans le serveur local
+    if (jr.sending) { jr.q.unshift(...lines); return; }     // envoi précédent pas fini : on regroupe au suivant (ordre gardé)
+    jr.sending = true;
+    return window.regieDesktop.journal(jr.id, body).then(ok => { if (!ok) throw new Error(); jrSent(); }).catch(() => jrFailed(lines)).finally(() => { jr.sending = false; });
+  }
   if (beacon && navigator.sendBeacon) { navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' })); return; }
-  fetch(url, { method: 'POST', body, keepalive: body.length < 60000 }).catch(() => {});
+  if (jr.sending) { jr.q.unshift(...lines); return; }
+  jr.sending = true;
+  return fetch(url, { method: 'POST', body, signal: AbortSignal.timeout?.(15000) }).then(r => { if (!r.ok) throw new Error(); jrSent(); })
+    .catch(() => jrFailed(lines)).finally(() => { jr.sending = false; });
+}
+/** Envoi raté (serveur occupé, disque verrouillé…) : les lignes reviennent dans la file au lieu d'être perdues, et l'échec est
+ *  compté ; au premier envoi réussi, une ligne « journal » dit combien d'envois avaient échoué et depuis quand. */
+function jrFailed(lines) {
+  if (jr.q.length + lines.length <= 5000) jr.q.unshift(...lines);
+  jr.fails = (jr.fails || 0) + 1; jr.failSince ||= new Date().toISOString().slice(11, 19);
+}
+function jrSent() {
+  if (!jr.fails) return;
+  jrAdd('journal', { enregistrementsRates: jr.fails, depuis: jr.failSince, lignesPerdues: jr.q.length >= 5000 });
+  jr.fails = 0; jr.failSince = null;
+}
+/** Trou dans les mesures (une par seconde) : on le note avec sa durée. La régie n'a pas pu tourner pendant ce temps —
+ *  ordinateur en veille, ou régie figée ; les événements « systeme » autour disent lequel. */
+function jrGap() {
+  const now = Date.now(), gap = jr.lastSample ? now - jr.lastSample : 0;
+  jr.lastSample = now;
+  if (gap > 4000) jrAdd('trou', { secondes: Math.round(gap / 1000), depuis: new Date(now - gap).toISOString().slice(11, 19) });
 }
 function jrOutEvents(m) { for (const [t, msg] of m.ev || []) jr.q.push({ t: new Date(t).toISOString().slice(11, 23), k: 'video', out: m.out || 'main', msg }); }
 /** Ce qu'il y a sous un clic : bouton, case de clip, onglet… en quelques mots. */
@@ -2681,7 +2707,8 @@ function jrStart() {
   addEventListener('error', e => jrAdd('erreur', { msg: String(e.message).slice(0, 200), ou: `${e.filename?.split('/').pop()}:${e.lineno}` }));
   addEventListener('unhandledrejection', e => jrAdd('erreur', { msg: String(e.reason?.message || e.reason).slice(0, 200) }));
   addEventListener('pagehide', () => { jrAdd('fin', {}); jrFlush(true); });
-  setInterval(() => { healthMachine(); jrSample(); }, 1000);
+  window.regieDesktop?.onSystem?.(m => { jr.q.push({ t: m.t, k: 'systeme', quoi: m.quoi, ...(m.processus ? { processus: m.processus } : {}) }); jrFlush(); });
+  setInterval(() => { jrGap(); healthMachine(); jrSample(); }, 1000);
   setInterval(() => jrFlush(), 5000);
 }
 
@@ -2962,7 +2989,15 @@ function bindTop() {
   $('#health-panel').addEventListener('dblclick', e => { if (e.target.closest('.hp-grip')) { hpSize(null); try { localStorage.removeItem('regieLed.healthSize'); } catch { /* sans gravité */ } } });
   $('#health-panel').addEventListener('click', e => {
     if (e.target.closest('[data-act="health-close"]')) $('#health-panel').hidden = true;
-    if (e.target.closest('[data-act="jr-save"]')) jrFlush();                    // le fichier contient tout jusqu'à maintenant
+    const save = e.target.closest('[data-act="jr-save"]');
+    if (save) {                                    // le fichier téléchargé contient tout jusqu'à maintenant (trou compris) : écrit d'abord
+      e.preventDefault(); jrGap();
+      (async () => {
+        for (let i = 0; i < 100 && jr.sending; i++) await new Promise(r => setTimeout(r, 50));
+        await jrFlush();
+        const a = document.createElement('a'); a.href = save.href; a.download = save.getAttribute('download'); a.click();
+      })();
+    }
     if (e.target.closest('[data-act="jr-folder"]')) { jrFlush(); window.regieDesktop.openJournals(); }
   });
   $('#open-out').addEventListener('click', openOutput);

@@ -167,8 +167,9 @@ function setupOutputWindow(win, outId) {
   // Échap dans la sortie : on quitte le plein écran (la fenêtre reste, déplaçable) ; Cmd/Ctrl+Maj+W la ferme (menu Sortie).
   win.webContents.on('before-input-event', (_e, input) => { if (input.type === 'keyDown' && input.key === 'Escape' && isFs(win)) setFs(win, false); });
   win.on('closed', () => { if (outputs.get(outId) === win) outputs.delete(outId); refreshMenu(); });
-  win.on('unresponsive', () => log.warn(`Sortie « ${outId} » : la fenêtre ne répond plus`));
-  win.on('responsive', () => log.info(`Sortie « ${outId} » : la fenêtre répond de nouveau`));
+  win.on('unresponsive', () => sysEvent('warn', `sortie « ${outId} » : la fenêtre ne répond plus`));
+  win.on('responsive', () => sysEvent('info', `sortie « ${outId} » : la fenêtre répond de nouveau`));
+  win.webContents.on('render-process-gone', (_e, d) => sysEvent('error', `sortie « ${outId} » : page interrompue (${d.reason})`));
   log.info(`Sortie « ${outId} » ouverte (${win.getBounds().width}×${win.getBounds().height}${isFs(win) ? ', plein écran' : ''})`);
   refreshMenu();
 }
@@ -282,6 +283,8 @@ function createRegieWindow() {
   regieWin.once('ready-to-show', () => regieWin.show());
   logConsole(regieWin.webContents, 'régie');
   regieWin.webContents.setWindowOpenHandler(handleWindowOpen);
+  regieWin.on('unresponsive', () => sysEvent('warn', 'la régie ne répond plus'));
+  regieWin.on('responsive', () => sysEvent('info', 'la régie répond de nouveau'));
   regieWin.on('close', e => {
     const open = [...outputs.values()].filter(w => !w.isDestroyed());
     if (!open.length) return;
@@ -337,6 +340,20 @@ ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), pla
 ipcMain.on('regie:restart-update', () => updater?.restart());
 ipcMain.on('regie:open-journals', () => { const d = path.join(dataDir, 'journaux'); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
 /** Fiche de l'ordinateur pour l'enregistreur de diagnostic : système, écrans, carte graphique, réglages d'affichage. */
+/** Enregistreur de diagnostic : lignes écrites ici directement, sans passer par le serveur local. Par le serveur, un journal
+ *  du Lenovo (vidéos 4K sur trois fenêtres) n'avait rien reçu pendant 3 heures alors que la régie tournait. 30 derniers gardés. */
+ipcMain.handle('regie:journal', async (_e, id, body) => {
+  if (!/^[\w-]{1,60}$/.test(String(id)) || typeof body !== 'string' || body.length > 4 * 1024 * 1024) return false;
+  const dir = path.join(dataDir, 'journaux'), f = path.join(dir, id + '.jsonl');
+  await fs.promises.mkdir(dir, { recursive: true });
+  const fresh = !fs.existsSync(f);
+  await fs.promises.appendFile(f, body);
+  if (fresh) {
+    const all = (await fs.promises.readdir(dir)).filter(n => n.endsWith('.jsonl')).sort();
+    for (const n of all.slice(0, -30)) await fs.promises.unlink(path.join(dir, n)).catch(() => {});
+  }
+  return true;
+});
 ipcMain.handle('regie:machine-info', async () => {
   let gpu = null; try { const g = await app.getGPUInfo('basic'); gpu = (g.gpuDevice || []).map(d => ({ vendor: d.vendorId, device: d.deviceId, active: d.active, driver: d.driverVersion })); } catch { /* indisponible */ }
   return { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, arch: process.arch,
@@ -349,7 +366,17 @@ ipcMain.handle('regie:machine-info', async () => {
 app.on('second-instance', () => { if (regieWin) { if (regieWin.isMinimized()) regieWin.restore(); regieWin.focus(); } });
 app.on('window-all-closed', () => app.quit());
 
-app.on('child-process-gone', (_e, d) => log.error(`Processus ${d.type}${d.name ? ' (' + d.name + ')' : ''} arrêté : ${d.reason} (code ${d.exitCode})`));
+/** Événement de l'ordinateur → journal de l'application ET enregistreur de diagnostic de la régie (le fichier que Mehdi envoie).
+ *  Heure prise ici : si la régie est bloquée, le message lui arrive plus tard mais garde l'heure réelle. Sans ça, un journal
+ *  s'arrêtait net pendant 3 heures sans dire si l'ordinateur dormait, si l'écran était verrouillé ou si la régie était figée. */
+function sysEvent(lvl, quoi, extra = {}) {
+  log[lvl](`Système : ${quoi}`);
+  try { regieWin?.webContents.send('regie:sys', { t: new Date().toISOString().slice(11, 23), quoi, ...extra }); } catch { /* fenêtre en cours de fermeture */ }
+}
+app.on('child-process-gone', (_e, d) => sysEvent('error', `processus ${d.type}${d.name ? ' (' + d.name + ')' : ''} arrêté : ${d.reason} (code ${d.exitCode})`, { processus: d.type }));
+for (const [ev, quoi] of [['suspend', 'mise en veille'], ['resume', 'sortie de veille'], ['lock-screen', 'écran verrouillé'], ['unlock-screen', 'écran déverrouillé'],
+  ['on-ac', 'chargeur branché'], ['on-battery', 'sur batterie'], ['shutdown', 'arrêt de l\'ordinateur']])
+  app.whenReady().then(() => powerMonitor.on(ev, () => sysEvent('info', quoi)));
 app.whenReady().then(async () => {
   fs.mkdirSync(mediaDir, { recursive: true }); fs.mkdirSync(dataDir, { recursive: true });
   // Port fixe : l'adresse de la régie ne change pas d'un lancement à l'autre, donc le navigateur garde ses réglages (sources
