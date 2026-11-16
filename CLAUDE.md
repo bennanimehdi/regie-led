@@ -101,3 +101,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   d'instance unique) et `REGIE_LED_DIR` (shows/médias). Règle : tout test qui lance Electron passe ces deux variables vers un
   dossier temporaire ; ainsi il tourne même avec l'app installée ouverte. Le show n'est écrit qu'après une modification
   (pas au premier lancement) : pour tester l'enregistrement, faire une vraie action (« ＋ Calque »).
+- **2026-11-16 — Journal muet pendant 3 h.** Les journaux Lenovo/HP s'arrêtaient après 3–6 min, mais une photo du panneau
+  Santé montrait la régie active à 17h30 : les envois au serveur local se perdaient (cause non reproduite sur Mac). J'avais
+  d'abord conclu à la veille. Règle : un trou dans un journal n'est pas une preuve d'arrêt ; lire les lignes `trou`, `systeme`, `journal`, `sante-detail` (panneau Santé complet, toutes les 30 s) et `message`.
+  Mehdi ne veut plus envoyer de photos : tout ce qu'il voit à l'écran doit être dans le journal. Journal écrit par IPC dans l'app.

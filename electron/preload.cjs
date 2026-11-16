@@ -17,6 +17,10 @@ contextBridge.exposeInMainWorld('regieDesktop', {
   metrics: () => ipcRenderer.invoke('regie:metrics'),
   /** Fiche de l'ordinateur (système, écrans, carte graphique, réglages) pour l'enregistreur de diagnostic. */
   machineInfo: () => ipcRenderer.invoke('regie:machine-info'),
+  /** Ajoute des lignes au journal de diagnostic (data/journaux/<id>.jsonl), sans passer par le serveur local. */
+  journal: (id, body) => ipcRenderer.invoke('regie:journal', id, body),
+  /** Événements de l'ordinateur (veille, écran verrouillé, fenêtre bloquée, carte graphique plantée) : { t, quoi }. */
+  onSystem: cb => ipcRenderer.on('regie:sys', (_e, m) => cb(m)),
   /** Ouvre le dossier des journaux de diagnostic (data/journaux). */
   openJournals: () => ipcRenderer.send('regie:open-journals'),
 });

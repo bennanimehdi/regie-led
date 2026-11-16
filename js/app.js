@@ -40,6 +40,7 @@ let toastT;
 function toast(msg, kind = '') {
   const t = $('#toast');
   t.textContent = msg; t.className = 'toast ' + kind; t.hidden = false;
+  if (kind !== 'wait') try { jrAdd('message', { texte: String(msg).slice(0, 300), ...(kind ? { type: kind === 'err' ? 'erreur' : kind } : {}) }); } catch { /* journal pas encore prêt */ }   // ce que l'opérateur a vu à l'écran
   clearTimeout(toastT);
   if (kind !== 'wait') toastT = setTimeout(() => { t.hidden = true; }, kind === 'err' ? 7000 : 3200);
 }
@@ -2579,8 +2580,21 @@ function healthMachineLevel() {
   if (machine.mem > 6000) up('bad', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`); else if (machine.mem > 3500) up('warn', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`);
   return { lvl, why };
 }
+/* Aperçus allégés : quand la régie n'arrive plus à suivre l'écran (moins de 45 images/s pendant 3 s — HP à puce Intel seule :
+ * 30 i/s et images saccadées), les aperçus (Préparation, Sortie, Mapping, Scène 3D) ne sont redessinés qu'une image sur deux.
+ * La carte graphique, partagée avec la fenêtre de sortie, respire ; le mur n'est pas touché. Nouvel essai sans allègement au
+ * bout d'une minute (le ralentissement pouvait être passager), au plus 3 fois, puis les aperçus restent allégés. */
+let previewLight = false, slowSecs = 0, lightSince = 0, lightCount = 0;
+function previewLoad() {
+  if (document.visibilityState !== 'visible') { slowSecs = 0; return; }
+  if (!previewLight) {
+    slowSecs = regieFps > 0 && regieFps < 45 ? slowSecs + 1 : 0;
+    if (slowSecs >= 3) { previewLight = true; lightCount++; lightSince = Date.now(); jrAdd('apercus', { alleges: true, regie: regieFps }); }
+  } else if (lightCount < 3 && Date.now() - lightSince > 60000) { previewLight = false; slowSecs = 0; jrAdd('apercus', { alleges: false }); }
+}
 function healthUpdate() {
   regieFps = Math.round(regieFrames * 1000 / Math.max(1, performance.now() - regieFpsT)); regieFrames = 0; regieFpsT = performance.now();
+  previewLoad();
   healthMachine();
   const outs = show.outputs.map(o => ({ o, r: healthOf(o) })), mach = healthMachineLevel();
   const all = [...outs.filter(x => x.r).map(x => x.r.lvl), mach.lvl], lvl = all.includes('bad') ? 'bad' : all.includes('warn') ? 'warn' : 'ok';
@@ -2606,7 +2620,7 @@ function renderHealthPanel(outs, mach) {
     ${outs.map(({ o, r }) => `<div class="hp-out ${r ? r.lvl : 'off'}"><div class="hp-row"><i></i><b>${esc(o.name)}</b><span>${r ? LBL[r.lvl] : 'fenêtre fermée'}</span></div>
       ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}` : ''}</div>`).join('')}
     <div class="hp-out ${mach.lvl}"><div class="hp-row"><i></i><b>Ordinateur</b><span>${machine ? LBL[mach.lvl] : 'disponible dans l\'application Régie LED'}</span></div>
-      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
+      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
     <div class="hp-log"><b>Journal</b>${healthLog.length ? healthLog.slice(0, 15).map(e => `<div class="${e.lvl}"><time>${new Date(e.t).toLocaleTimeString('fr-FR')}</time> ${esc(e.cause)}</div>`).join('') : '<div class="ok">Rien à signaler depuis l\'ouverture de la régie.</div>'}</div>
     <div class="hp-jr"><b>Enregistreur de diagnostic</b><span>Tout est noté (clics, touches, vidéos, mesures chaque seconde, batterie) dans un fichier à envoyer pour analyse.</span>
       <div class="row"><a class="btn sm gold" href="/api/journal?id=${jr.id}" download="journal-regie-${jr.id}.jsonl" data-act="jr-save">⤓ Enregistrer le journal</a>${window.regieDesktop?.openJournals ? '<button class="btn sm" data-act="jr-folder">📂 Dossier des journaux</button>' : ''}</div></div>
@@ -2623,9 +2637,35 @@ const jr = { id: new Date().toISOString().slice(0, 19).replace(/[T:]/g, '-'), q:
 function jrAdd(k, d) { if (jr.q.length < 5000) jr.q.push({ t: new Date().toISOString().slice(11, 23), k, ...d }); }
 function jrFlush(beacon) {
   if (!jr.q.length) return;
-  const body = jr.q.splice(0).map(e => JSON.stringify(e)).join('\n') + '\n', url = '/api/journal?id=' + jr.id;
+  const lines = jr.q.splice(0), body = lines.map(e => JSON.stringify(e)).join('\n') + '\n', url = '/api/journal?id=' + jr.id;
+  if (window.regieDesktop?.journal) {                       // application de bureau : écrit directement, sans le serveur local
+    if (jr.sending) { jr.q.unshift(...lines); return; }     // envoi précédent pas fini : on regroupe au suivant (ordre gardé)
+    jr.sending = true;
+    return window.regieDesktop.journal(jr.id, body).then(ok => { if (!ok) throw new Error(); jrSent(); }).catch(() => jrFailed(lines)).finally(() => { jr.sending = false; });
+  }
   if (beacon && navigator.sendBeacon) { navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' })); return; }
-  fetch(url, { method: 'POST', body, keepalive: body.length < 60000 }).catch(() => {});
+  if (jr.sending) { jr.q.unshift(...lines); return; }
+  jr.sending = true;
+  return fetch(url, { method: 'POST', body, signal: AbortSignal.timeout?.(15000) }).then(r => { if (!r.ok) throw new Error(); jrSent(); })
+    .catch(() => jrFailed(lines)).finally(() => { jr.sending = false; });
+}
+/** Envoi raté (serveur occupé, disque verrouillé…) : les lignes reviennent dans la file au lieu d'être perdues, et l'échec est
+ *  compté ; au premier envoi réussi, une ligne « journal » dit combien d'envois avaient échoué et depuis quand. */
+function jrFailed(lines) {
+  if (jr.q.length + lines.length <= 5000) jr.q.unshift(...lines);
+  jr.fails = (jr.fails || 0) + 1; jr.failSince ||= new Date().toISOString().slice(11, 19);
+}
+function jrSent() {
+  if (!jr.fails) return;
+  jrAdd('journal', { enregistrementsRates: jr.fails, depuis: jr.failSince, lignesPerdues: jr.q.length >= 5000 });
+  jr.fails = 0; jr.failSince = null;
+}
+/** Trou dans les mesures (une par seconde) : on le note avec sa durée. La régie n'a pas pu tourner pendant ce temps —
+ *  ordinateur en veille, ou régie figée ; les événements « systeme » autour disent lequel. */
+function jrGap() {
+  const now = Date.now(), gap = jr.lastSample ? now - jr.lastSample : 0;
+  jr.lastSample = now;
+  if (gap > 4000) jrAdd('trou', { secondes: Math.round(gap / 1000), depuis: new Date(now - gap).toISOString().slice(11, 19) });
 }
 function jrOutEvents(m) { for (const [t, msg] of m.ev || []) jr.q.push({ t: new Date(t).toISOString().slice(11, 23), k: 'video', out: m.out || 'main', msg }); }
 /** Ce qu'il y a sous un clic : bouton, case de clip, onglet… en quelques mots. */
@@ -2643,6 +2683,24 @@ function jrLiveSummary() {
     return L.join(' | ') + (live.cue >= 0 ? ` · séquence ${live.cue + 1}` : '') + (live.blackout ? ' · NOIR' : '') + (live.test ? ' · MIRE' : '') + (live.mute ? ' · son coupé' : '');
   } catch { return ''; }
 }
+/** Tout ce que montre le panneau Santé, sans avoir à le photographier : chaque sortie (état, explications, taille, plein écran,
+ *  écran choisi), l'ordinateur, la régie. Noté dès que ça change, et de toute façon toutes les 30 s. */
+function jrHealthSnapshot() {
+  const LBL = { ok: 'fluide', warn: 'à surveiller', bad: 'risque de coupure' };
+  const sorties = show.outputs.map(o => {
+    const r = healthOf(o), inf = o.id === 'main' ? outInfo : outInfos[o.id];
+    if (!r) return { nom: o.name, etat: 'fenêtre fermée' };
+    return { nom: o.name, etat: LBL[r.lvl], ...(r.why.length ? { pourquoi: r.why.join(' · ') } : {}), taille: `${inf.w}×${inf.h}`, pleinEcran: !!inf.fs,
+      mode: o.mode || 'comp', ...(inf.audioBlocked ? { sonBloque: true } : {}), ...(inf.cameraError ? { camera: inf.cameraError } : {}), ...(inf.noCapture ? { captureManquante: true } : {}) };
+  });
+  const mach = healthMachineLevel();
+  return { general: LBL[healthLevel], sorties, ordinateur: machine ? { etat: LBL[mach.lvl], ...(mach.why.length ? { pourquoi: mach.why.join(' · ') } : {}) } : null,
+    regie: regieFps, ...(previewLight ? { apercusAlleges: true } : {}) };
+}
+function jrSnapshot() {
+  const snap = jrHealthSnapshot(), sig = JSON.stringify({ ...snap, regie: 0 });
+  if (sig !== jr.snapSig || Date.now() - (jr.snapAt || 0) > 30000) { jr.snapSig = sig; jr.snapAt = Date.now(); jrAdd('sante-detail', snap); }
+}
 function jrSample() {
   const outs = {};
   for (const o of show.outputs) {
@@ -2657,8 +2715,13 @@ function jrSample() {
   const ls = jrLiveSummary();
   if (ls !== jr.live) { jr.live = ls; jrAdd('antenne', { live: ls || '(rien)' }); }
 }
+/** Carte graphique qui dessine VRAIMENT (ex. « ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11…) ») : la fiche de
+ *  l'ordinateur liste les cartes présentes, pas celle utilisée — et « Microsoft Basic Render Driver » voudrait dire rendu logiciel. */
+function webglRenderer() {
+  try { const gl = eng?.gl, x = gl?.getExtension('WEBGL_debug_renderer_info'); return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) || ''; } catch { return ''; }
+}
 function jrStart() {
-  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`) });
+  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`), webgl: webglRenderer() });
   window.regieDesktop?.machineInfo?.().then(info => jrAdd('ordinateur', info)).catch(() => {});
   navigator.getBattery?.().then(b => {
     jr.battery = b;
@@ -2681,7 +2744,8 @@ function jrStart() {
   addEventListener('error', e => jrAdd('erreur', { msg: String(e.message).slice(0, 200), ou: `${e.filename?.split('/').pop()}:${e.lineno}` }));
   addEventListener('unhandledrejection', e => jrAdd('erreur', { msg: String(e.reason?.message || e.reason).slice(0, 200) }));
   addEventListener('pagehide', () => { jrAdd('fin', {}); jrFlush(true); });
-  setInterval(() => { healthMachine(); jrSample(); }, 1000);
+  window.regieDesktop?.onSystem?.(m => { jr.q.push({ t: m.t, k: 'systeme', quoi: m.quoi, ...(m.processus ? { processus: m.processus } : {}) }); jrFlush(); });
+  setInterval(() => { jrGap(); healthMachine(); jrSample(); try { jrSnapshot(); } catch { /* jamais bloquant */ } }, 1000);
   setInterval(() => jrFlush(), 5000);
 }
 
@@ -2962,7 +3026,15 @@ function bindTop() {
   $('#health-panel').addEventListener('dblclick', e => { if (e.target.closest('.hp-grip')) { hpSize(null); try { localStorage.removeItem('regieLed.healthSize'); } catch { /* sans gravité */ } } });
   $('#health-panel').addEventListener('click', e => {
     if (e.target.closest('[data-act="health-close"]')) $('#health-panel').hidden = true;
-    if (e.target.closest('[data-act="jr-save"]')) jrFlush();                    // le fichier contient tout jusqu'à maintenant
+    const save = e.target.closest('[data-act="jr-save"]');
+    if (save) {                                    // le fichier téléchargé contient tout jusqu'à maintenant (trou compris) : écrit d'abord
+      e.preventDefault(); jrGap();
+      (async () => {
+        for (let i = 0; i < 100 && jr.sending; i++) await new Promise(r => setTimeout(r, 50));
+        await jrFlush();
+        const a = document.createElement('a'); a.href = save.href; a.download = save.getAttribute('download'); a.click();
+      })();
+    }
     if (e.target.closest('[data-act="jr-folder"]')) { jrFlush(); window.regieDesktop.openJournals(); }
   });
   $('#open-out').addEventListener('click', openOutput);
@@ -3992,7 +4064,8 @@ function loop(t) {
   if (show) refreshViewRect();
   requestAnimationFrame(loop);
   regieFrames++;
-  if (eng) {
+  const skip = previewLight && (regieFrames & 1);           // aperçus allégés : une image sur deux
+  if (eng && !skip) {
     eng.setState(show, live); eng.frame();
     if (tab === 'regie') {
       const o = monOut !== 'main' && M.outputById(show, monOut);
@@ -4010,7 +4083,7 @@ function loop(t) {
     else if (tab === 'scene3d') stage3d.frame(eng);
     else if (tab === 'outputs') drawOutputsView();
   }
-  if (prepOn && engPrep) {
+  if (prepOn && engPrep && !skip) {
     // Préparation identique à la sortie (rien de nouveau préparé, même scène) : l'écran Préparation recopie l'image de l'écran Sortie
     // au lieu de décoder une 2e fois les mêmes vidéos ; hors de l'onglet Régie, il ne décode rien du tout. Sous Windows, où les
     // vidéos sont décodées par le processeur, chaque décodage en double coûtait cher (images perdues avec plusieurs vidéos 4K) et
