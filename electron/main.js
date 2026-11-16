@@ -346,8 +346,11 @@ ipcMain.handle('regie:journal', async (_e, id, body) => {
   if (!/^[\w-]{1,60}$/.test(String(id)) || typeof body !== 'string' || body.length > 4 * 1024 * 1024) return false;
   const dir = path.join(dataDir, 'journaux'), f = path.join(dir, id + '.jsonl');
   await fs.promises.mkdir(dir, { recursive: true });
-  const fresh = !fs.existsSync(f);
-  await fs.promises.appendFile(f, body);
+  let fresh = true;                                            // création exclusive, sinon ajout : pas de vérification séparée
+  try { await fs.promises.writeFile(f, body, { flag: 'wx' }); } catch (e) {
+    if (e.code !== 'EEXIST') throw e;
+    fresh = false; await fs.promises.appendFile(f, body);
+  }
   if (fresh) {
     const all = (await fs.promises.readdir(dir)).filter(n => n.endsWith('.jsonl')).sort();
     for (const n of all.slice(0, -30)) await fs.promises.unlink(path.join(dir, n)).catch(() => {});
