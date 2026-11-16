@@ -2579,8 +2579,21 @@ function healthMachineLevel() {
   if (machine.mem > 6000) up('bad', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`); else if (machine.mem > 3500) up('warn', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`);
   return { lvl, why };
 }
+/* Aperçus allégés : quand la régie n'arrive plus à suivre l'écran (moins de 45 images/s pendant 3 s — HP à puce Intel seule :
+ * 30 i/s et images saccadées), les aperçus (Préparation, Sortie, Mapping, Scène 3D) ne sont redessinés qu'une image sur deux.
+ * La carte graphique, partagée avec la fenêtre de sortie, respire ; le mur n'est pas touché. Nouvel essai sans allègement au
+ * bout d'une minute (le ralentissement pouvait être passager), au plus 3 fois, puis les aperçus restent allégés. */
+let previewLight = false, slowSecs = 0, lightSince = 0, lightCount = 0;
+function previewLoad() {
+  if (document.visibilityState !== 'visible') { slowSecs = 0; return; }
+  if (!previewLight) {
+    slowSecs = regieFps > 0 && regieFps < 45 ? slowSecs + 1 : 0;
+    if (slowSecs >= 3) { previewLight = true; lightCount++; lightSince = Date.now(); jrAdd('apercus', { alleges: true, regie: regieFps }); }
+  } else if (lightCount < 3 && Date.now() - lightSince > 60000) { previewLight = false; slowSecs = 0; jrAdd('apercus', { alleges: false }); }
+}
 function healthUpdate() {
   regieFps = Math.round(regieFrames * 1000 / Math.max(1, performance.now() - regieFpsT)); regieFrames = 0; regieFpsT = performance.now();
+  previewLoad();
   healthMachine();
   const outs = show.outputs.map(o => ({ o, r: healthOf(o) })), mach = healthMachineLevel();
   const all = [...outs.filter(x => x.r).map(x => x.r.lvl), mach.lvl], lvl = all.includes('bad') ? 'bad' : all.includes('warn') ? 'warn' : 'ok';
@@ -2606,7 +2619,7 @@ function renderHealthPanel(outs, mach) {
     ${outs.map(({ o, r }) => `<div class="hp-out ${r ? r.lvl : 'off'}"><div class="hp-row"><i></i><b>${esc(o.name)}</b><span>${r ? LBL[r.lvl] : 'fenêtre fermée'}</span></div>
       ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}` : ''}</div>`).join('')}
     <div class="hp-out ${mach.lvl}"><div class="hp-row"><i></i><b>Ordinateur</b><span>${machine ? LBL[mach.lvl] : 'disponible dans l\'application Régie LED'}</span></div>
-      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
+      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
     <div class="hp-log"><b>Journal</b>${healthLog.length ? healthLog.slice(0, 15).map(e => `<div class="${e.lvl}"><time>${new Date(e.t).toLocaleTimeString('fr-FR')}</time> ${esc(e.cause)}</div>`).join('') : '<div class="ok">Rien à signaler depuis l\'ouverture de la régie.</div>'}</div>
     <div class="hp-jr"><b>Enregistreur de diagnostic</b><span>Tout est noté (clics, touches, vidéos, mesures chaque seconde, batterie) dans un fichier à envoyer pour analyse.</span>
       <div class="row"><a class="btn sm gold" href="/api/journal?id=${jr.id}" download="journal-regie-${jr.id}.jsonl" data-act="jr-save">⤓ Enregistrer le journal</a>${window.regieDesktop?.openJournals ? '<button class="btn sm" data-act="jr-folder">📂 Dossier des journaux</button>' : ''}</div></div>
@@ -2683,8 +2696,13 @@ function jrSample() {
   const ls = jrLiveSummary();
   if (ls !== jr.live) { jr.live = ls; jrAdd('antenne', { live: ls || '(rien)' }); }
 }
+/** Carte graphique qui dessine VRAIMENT (ex. « ANGLE (Intel, Intel(R) Iris(R) Xe Graphics Direct3D11…) ») : la fiche de
+ *  l'ordinateur liste les cartes présentes, pas celle utilisée — et « Microsoft Basic Render Driver » voudrait dire rendu logiciel. */
+function webglRenderer() {
+  try { const gl = eng?.gl, x = gl?.getExtension('WEBGL_debug_renderer_info'); return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) || ''; } catch { return ''; }
+}
 function jrStart() {
-  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`) });
+  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`), webgl: webglRenderer() });
   window.regieDesktop?.machineInfo?.().then(info => jrAdd('ordinateur', info)).catch(() => {});
   navigator.getBattery?.().then(b => {
     jr.battery = b;
@@ -4027,7 +4045,8 @@ function loop(t) {
   if (show) refreshViewRect();
   requestAnimationFrame(loop);
   regieFrames++;
-  if (eng) {
+  const skip = previewLight && (regieFrames & 1);           // aperçus allégés : une image sur deux
+  if (eng && !skip) {
     eng.setState(show, live); eng.frame();
     if (tab === 'regie') {
       const o = monOut !== 'main' && M.outputById(show, monOut);
@@ -4045,7 +4064,7 @@ function loop(t) {
     else if (tab === 'scene3d') stage3d.frame(eng);
     else if (tab === 'outputs') drawOutputsView();
   }
-  if (prepOn && engPrep) {
+  if (prepOn && engPrep && !skip) {
     // Préparation identique à la sortie (rien de nouveau préparé, même scène) : l'écran Préparation recopie l'image de l'écran Sortie
     // au lieu de décoder une 2e fois les mêmes vidéos ; hors de l'onglet Régie, il ne décode rien du tout. Sous Windows, où les
     // vidéos sont décodées par le processeur, chaque décodage en double coûtait cher (images perdues avec plusieurs vidéos 4K) et
