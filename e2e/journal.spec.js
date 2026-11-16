@@ -27,6 +27,8 @@ test('journal : événements système et trous notés dans le fichier @critical'
     const lines = fs.readdirSync(dir).flatMap(n => fs.readFileSync(path.join(dir, n), 'utf8').trim().split('\n')).map(l => JSON.parse(l));
     expect(lines.some(l => l.k === 'systeme' && l.quoi === 'écran verrouillé')).toBe(true);
     expect(lines.some(l => l.k === 'trou' && l.secondes >= 5)).toBe(true);
+    expect(lines.some(l => l.k === 'sante-detail' && Array.isArray(l.sorties))).toBe(true);   // ce que montre le panneau Santé
+    expect(lines.find(l => l.k === 'debut')?.webgl).toBeTruthy();                          // carte graphique réellement utilisée
     expect(lines.filter(l => l.k === 'mesure').length).toBeGreaterThanOrEqual(3);
   } finally {
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(w => w.destroy())).catch(() => {});

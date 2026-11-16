@@ -40,6 +40,7 @@ let toastT;
 function toast(msg, kind = '') {
   const t = $('#toast');
   t.textContent = msg; t.className = 'toast ' + kind; t.hidden = false;
+  if (kind !== 'wait') try { jrAdd('message', { texte: String(msg).slice(0, 300), ...(kind ? { type: kind === 'err' ? 'erreur' : kind } : {}) }); } catch { /* journal pas encore prêt */ }   // ce que l'opérateur a vu à l'écran
   clearTimeout(toastT);
   if (kind !== 'wait') toastT = setTimeout(() => { t.hidden = true; }, kind === 'err' ? 7000 : 3200);
 }
@@ -2682,6 +2683,24 @@ function jrLiveSummary() {
     return L.join(' | ') + (live.cue >= 0 ? ` · séquence ${live.cue + 1}` : '') + (live.blackout ? ' · NOIR' : '') + (live.test ? ' · MIRE' : '') + (live.mute ? ' · son coupé' : '');
   } catch { return ''; }
 }
+/** Tout ce que montre le panneau Santé, sans avoir à le photographier : chaque sortie (état, explications, taille, plein écran,
+ *  écran choisi), l'ordinateur, la régie. Noté dès que ça change, et de toute façon toutes les 30 s. */
+function jrHealthSnapshot() {
+  const LBL = { ok: 'fluide', warn: 'à surveiller', bad: 'risque de coupure' };
+  const sorties = show.outputs.map(o => {
+    const r = healthOf(o), inf = o.id === 'main' ? outInfo : outInfos[o.id];
+    if (!r) return { nom: o.name, etat: 'fenêtre fermée' };
+    return { nom: o.name, etat: LBL[r.lvl], ...(r.why.length ? { pourquoi: r.why.join(' · ') } : {}), taille: `${inf.w}×${inf.h}`, pleinEcran: !!inf.fs,
+      mode: o.mode || 'comp', ...(inf.audioBlocked ? { sonBloque: true } : {}), ...(inf.cameraError ? { camera: inf.cameraError } : {}), ...(inf.noCapture ? { captureManquante: true } : {}) };
+  });
+  const mach = healthMachineLevel();
+  return { general: LBL[healthLevel], sorties, ordinateur: machine ? { etat: LBL[mach.lvl], ...(mach.why.length ? { pourquoi: mach.why.join(' · ') } : {}) } : null,
+    regie: regieFps, ...(previewLight ? { apercusAlleges: true } : {}) };
+}
+function jrSnapshot() {
+  const snap = jrHealthSnapshot(), sig = JSON.stringify({ ...snap, regie: 0 });
+  if (sig !== jr.snapSig || Date.now() - (jr.snapAt || 0) > 30000) { jr.snapSig = sig; jr.snapAt = Date.now(); jrAdd('sante-detail', snap); }
+}
 function jrSample() {
   const outs = {};
   for (const o of show.outputs) {
@@ -2726,7 +2745,7 @@ function jrStart() {
   addEventListener('unhandledrejection', e => jrAdd('erreur', { msg: String(e.reason?.message || e.reason).slice(0, 200) }));
   addEventListener('pagehide', () => { jrAdd('fin', {}); jrFlush(true); });
   window.regieDesktop?.onSystem?.(m => { jr.q.push({ t: m.t, k: 'systeme', quoi: m.quoi, ...(m.processus ? { processus: m.processus } : {}) }); jrFlush(); });
-  setInterval(() => { jrGap(); healthMachine(); jrSample(); }, 1000);
+  setInterval(() => { jrGap(); healthMachine(); jrSample(); try { jrSnapshot(); } catch { /* jamais bloquant */ } }, 1000);
   setInterval(() => jrFlush(), 5000);
 }
 
