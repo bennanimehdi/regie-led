@@ -136,6 +136,14 @@ class VideoSource extends Base {
   }
   update() {
     const v = this.v;
+    // Aperçus de la régie sur un PC trop juste (eng.stillVideos) : la vidéo s'arrête sur son image, elle n'est plus décodée ni
+    // téléchargée en double — seule la sortie la joue. HP à puce Intel : chaque vidéo était lue 2 à 3 fois (sortie + aperçus),
+    // et les vidéos de la sortie attendaient leurs données en boucle. Au retour à la normale, elle repart calée sur le mur.
+    // Jamais une vidéo qui enchaîne la suite à sa fin (clip.end = 'next') : c'est sa fin, dans la régie, qui déclenche la suite.
+    if (this.eng.role !== 'output' && this.eng.stillVideos && this.clip.end !== 'next') {
+      if (this.ready && !v.paused) { v.pause(); this.stilled = true; }
+      if (this.ready) return;
+    } else if (this.stilled) { this.stilled = false; this.start(this.t0); }
     if (this.frozen()) {                                                     // figée sur le point de départ (image seule)
       this.wasFrozen = true;
       const a = this.seg().a;
@@ -178,7 +186,12 @@ class VideoSource extends Base {
     }
   }
   /** Position de lecture 0..1 dans la portion lue (pour la barre de progression de la régie). */
-  progress() { const { a, b } = this.seg(); return isFinite(b) && b > a ? Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a))) : 0; }
+  progress() {
+    const { a, b } = this.seg();
+    if (!(isFinite(b) && b > a)) return 0;
+    if (this.stilled) { const len = b - a, el = (Date.now() - this.t0) / 1000 * this.v.playbackRate; return this.loops() ? (el % len) / len : Math.min(1, el / len); }   // figée dans l'aperçu : d'après le temps écoulé
+    return Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a)));
+  }
   dispose() { const v = this.v; v.pause(); v.removeAttribute('src'); v.load(); super.dispose(); }
 }
 

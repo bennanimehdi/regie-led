@@ -2439,7 +2439,15 @@ function micFrame() {
   bc.postMessage({ t: 'audio', v });
   $('#mic-level').style.width = Math.round(v * 100) + '%';
 }
+/** Barre du haut trop large pour la fenêtre : on la resserre par paliers (fit1 → fit3) jusqu'à ce que tout tienne. */
+function fitTop() {
+  const top = $('header.top'); if (!top) return;
+  top.classList.remove('fit1', 'fit2', 'fit3'); top.classList.add('measuring');      // mesure : l'état de la sortie garde une place lisible
+  for (const c of ['fit1', 'fit2', 'fit3']) { if (top.scrollWidth <= top.clientWidth + 1) break; top.classList.add(c); }
+  top.classList.remove('measuring');
+}
 function updateTop() {
+  requestAnimationFrame(fitTop);
   const sn = $('#show-name'); if (sn) { sn.textContent = show.name || 'Show'; sn.title = `Show en cours : « ${show.name || 'Show'} » (nom modifiable dans Réglages → Show)`; }
   $('#blackout').classList.toggle('on', !!live.blackout);
   const am = $('#audio-mute'); if (am) { am.classList.toggle('on', !!live.mute); am.innerHTML = live.mute ? '🔇<span class="lbl"> Muet</span>' : '🔊<span class="lbl"> Son</span>'; am.title = live.mute ? 'Son de sortie coupé : clic pour le rétablir' : 'Couper tout le son de sortie (vidéos, sources en direct), sans toucher à l\'image'; }
@@ -2620,7 +2628,7 @@ function renderHealthPanel(outs, mach) {
     ${outs.map(({ o, r }) => `<div class="hp-out ${r ? r.lvl : 'off'}"><div class="hp-row"><i></i><b>${esc(o.name)}</b><span>${r ? LBL[r.lvl] : 'fenêtre fermée'}</span></div>
       ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}` : ''}</div>`).join('')}
     <div class="hp-out ${mach.lvl}"><div class="hp-row"><i></i><b>Ordinateur</b><span>${machine ? LBL[mach.lvl] : 'disponible dans l\'application Régie LED'}</span></div>
-      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
+      ${machine ? `<div class="hp-num"><span>processeur <b>${machine.cpu} %</b></span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés (vidéos figées dans les aperçus, la sortie joue normalement)' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
     <div class="hp-log"><b>Journal</b>${healthLog.length ? healthLog.slice(0, 15).map(e => `<div class="${e.lvl}"><time>${new Date(e.t).toLocaleTimeString('fr-FR')}</time> ${esc(e.cause)}</div>`).join('') : '<div class="ok">Rien à signaler depuis l\'ouverture de la régie.</div>'}</div>
     <div class="hp-jr"><b>Enregistreur de diagnostic</b><span>Tout est noté (clics, touches, vidéos, mesures chaque seconde, batterie) dans un fichier à envoyer pour analyse.</span>
       <div class="row"><a class="btn sm gold" href="/api/journal?id=${jr.id}" download="journal-regie-${jr.id}.jsonl" data-act="jr-save">⤓ Enregistrer le journal</a>${window.regieDesktop?.openJournals ? '<button class="btn sm" data-act="jr-folder">📂 Dossier des journaux</button>' : ''}</div></div>
@@ -3599,7 +3607,7 @@ function bindShapes() {
     clampZone(z); commit(); renderShapes(); mapping?.refresh(false);
   });
   addEventListener('pointerup', () => { if (zDrag) { zDrag = null; refreshViewRect(); } });
-  addEventListener('resize', () => renderShapes());
+  addEventListener('resize', () => { renderShapes(); fitTop(); });
   const droppable = e => ['application/x-led-media', 'application/x-led-ppt', 'application/x-led-doc', 'application/x-led-cam', 'application/x-led-pool', 'Files'].some(t => e.dataTransfer.types.includes(t));
   mon.addEventListener('dragover', e => {
     const el = e.target.closest?.('polygon[data-zone]');
@@ -4066,6 +4074,8 @@ function loop(t) {
   requestAnimationFrame(loop);
   regieFrames++;
   const skip = previewLight && (regieFrames & 1);           // aperçus allégés : une image sur deux
+  for (const e of [eng, engPrep, engOut2]) if (e) e.stillVideos = previewLight;      // … et vidéos figées dans les aperçus
+  document.body.classList.toggle('apercus-figes', previewLight);
   if (eng && !skip) {
     eng.setState(show, live); eng.frame();
     if (tab === 'regie') {

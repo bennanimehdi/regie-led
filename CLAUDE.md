@@ -109,3 +109,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   s'ouvrait en fenêtre sur l'écran du PC, par-dessus la régie. Règle : avant d'accuser la puissance, vérifier dans le journal
   où la sortie s'est ouverte (ligne `systeme` « sortie … ouverte »), la réserve des vidéos qui « attendent » (≈0 s = disque ou
   OneDrive, plusieurs s = décodage) et la taille des images (une 8000×4000 a figé la sortie à 1 image/s).
+- **2026-11-21 — « Ça marche dans OBS ».** Sur le HP, le décodage processeur était pire (30 i/s, processeur à 83 %) que la
+  puce Intel, et les attentes des vidéos restaient. OBS lit chaque vidéo une fois ; la régie la lisait 2 à 3 fois (sortie +
+  aperçus). Règle : sur un PC juste, alléger d'abord la régie (aperçus), jamais la sortie ; tester à 1536 px de large (portable
+  Windows à 125 %) : la barre du haut y débordait et cachait « Ouvrir la sortie ».
