@@ -105,3 +105,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   Santé montrait la régie active à 17h30 : les envois au serveur local se perdaient (cause non reproduite sur Mac). J'avais
   d'abord conclu à la veille. Règle : un trou dans un journal n'est pas une preuve d'arrêt ; lire les lignes `trou`, `systeme`, `journal`, `sante-detail` (panneau Santé complet, toutes les 30 s) et `message`.
   Mehdi ne veut plus envoyer de photos : tout ce qu'il voit à l'écran doit être dans le journal. Journal écrit par IPC dans l'app.
+- **2026-11-21 — HP : la sortie n'était pas sur la télé.** Le journal disait « 1600×900, pas en plein écran » : la sortie
+  s'ouvrait en fenêtre sur l'écran du PC, par-dessus la régie. Règle : avant d'accuser la puissance, vérifier dans le journal
+  où la sortie s'est ouverte (ligne `systeme` « sortie … ouverte »), la réserve des vidéos qui « attendent » (≈0 s = disque ou
+  OneDrive, plusieurs s = décodage) et la taille des images (une 8000×4000 a figé la sortie à 1 image/s).

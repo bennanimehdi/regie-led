@@ -2721,7 +2721,8 @@ function webglRenderer() {
   try { const gl = eng?.gl, x = gl?.getExtension('WEBGL_debug_renderer_info'); return x ? gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : gl?.getParameter(gl.RENDERER) || ''; } catch { return ''; }
 }
 function jrStart() {
-  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`), webgl: webglRenderer() });
+  jrAdd('debut', { ua: navigator.userAgent, ecran: `${screen.width}×${screen.height} ×${devicePixelRatio}`, show: show.name || '', clips: Object.keys(show.clips || {}).length, sorties: show.outputs.map(o => `${o.name} (${o.mode || 'principale'})`), webgl: webglRenderer(),
+    composition: `${show.comp.w}×${show.comp.h}`, sortieHdmi: `${show.output.w}×${show.output.h}` });
   window.regieDesktop?.machineInfo?.().then(info => jrAdd('ordinateur', info)).catch(() => {});
   navigator.getBattery?.().then(b => {
     jr.battery = b;

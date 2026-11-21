@@ -170,7 +170,11 @@ function setupOutputWindow(win, outId) {
   win.on('unresponsive', () => sysEvent('warn', `sortie « ${outId} » : la fenêtre ne répond plus`));
   win.on('responsive', () => sysEvent('info', `sortie « ${outId} » : la fenêtre répond de nouveau`));
   win.webContents.on('render-process-gone', (_e, d) => sysEvent('error', `sortie « ${outId} » : page interrompue (${d.reason})`));
-  log.info(`Sortie « ${outId} » ouverte (${win.getBounds().width}×${win.getBounds().height}${isFs(win) ? ', plein écran' : ''})`);
+  // Journal de la régie : sur quel écran la sortie s'est vraiment ouverte (HP : elle s'ouvrait en fenêtre sur l'écran du PC,
+  // par-dessus la régie, alors qu'une télé était branchée — et rien ne le disait).
+  const b = win.getBounds(), on = screen.getDisplayMatching(b), choice = displayChoice(outId);
+  sysEvent('info', `sortie « ${outId} » ouverte : ${b.width}×${b.height}${isFs(win) ? ', plein écran' : ', en fenêtre'} sur ${on.internal ? 'l\'écran du PC' : `« ${on.label || 'écran externe'} »`}`
+    + `${on.id === regieDisplay().id ? ' (le même écran que la régie)' : ''} — choix : ${choice === 'window' ? 'fenêtre simple' : choice && choice !== 'auto' ? 'écran choisi' : 'automatique'}`);
   refreshMenu();
 }
 /** Résolution ou mise à l'échelle d'un écran changée (Windows : Paramètres → Écran) : chaque sortie affichée sur cet écran
@@ -362,7 +366,8 @@ ipcMain.handle('regie:machine-info', async () => {
   return { version: app.getVersion(), electron: process.versions.electron, chrome: process.versions.chrome, platform: process.platform, arch: process.arch,
     os: os.release(), cpuModel: os.cpus()[0]?.model || '', cores: os.cpus().length, ramGo: Math.round(os.totalmem() / 1073741824),
     displays: screen.getAllDisplays().map(d => ({ label: d.label, w: d.size.width, h: d.size.height, scale: d.scaleFactor, hz: d.displayFrequency, internal: d.internal, primary: d.id === screen.getPrimaryDisplay().id })),
-    gpu, gpuStatus: app.getGPUFeatureStatus?.(), settings: { gfx: settings.gfx, hwDecode: settings.hwDecode, outFs: settings.outFs }, decodage: hwDecodeNow ? 'carte graphique' : 'processeur',
+    gpu, gpuStatus: app.getGPUFeatureStatus?.(), settings: { gfx: settings.gfx, hwDecode: settings.hwDecode, outFs: settings.outFs, outputDisplays: settings.outputDisplays },
+    dossier: userRoot, oneDrive: /onedrive/i.test(userRoot), regieSur: regieDisplay().label || (regieDisplay().internal ? 'écran du PC' : ''), decodage: hwDecodeNow ? 'carte graphique' : 'processeur',
     decodageChoisi: typeof settings.hwDecode === 'boolean' ? 'par l\'utilisateur' : 'automatique' };
 });
 
