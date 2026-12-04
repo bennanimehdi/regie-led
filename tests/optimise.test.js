@@ -145,5 +145,11 @@ test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîm�
   assert.equal(({}).file, before);
   assert.equal(Object.getPrototypeOf(store.opt), null);
   assert.equal(JSON.parse(JSON.stringify(o.status())).files.__proto__?.url, '/media-opt/x.mp4');
+  store.opt = Object.assign(Object.create(null), { 'a.mp4': { file: 'a-1920x1080.mp4' } });
+  o.rename('a.mp4', 'b.mp4');
+  assert.deepEqual(Object.keys(store.opt), ['b.mp4']);
+  assert.equal(store.opt['b.mp4'].file, 'a-1920x1080.mp4');
+  o.forget('b.mp4');
+  assert.deepEqual(Object.keys(store.opt), []);
   o.stop();
 });

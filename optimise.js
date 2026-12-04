@@ -51,6 +51,11 @@ export function ffmpegArgs(src, out, size, info) {
 /** Nom de fichier utilisable comme clé (jamais une propriété spéciale d'objet). */
 const safeName = n => typeof n === 'string' && n !== '' && !['__proto__', 'constructor', 'prototype'].includes(n);
 
+/** Tables des copies (sans prototype), refaites plutôt que modifiées par un nom venu de l'extérieur. */
+const table = entries => Object.assign(Object.create(null), Object.fromEntries(entries));
+const without = (t, name) => table(Object.entries(t).filter(([k]) => k !== name));
+const renamed = (t, from, to) => Object.hasOwn(t, from) ? table(Object.entries(t).filter(([k]) => k !== to).map(([k, v]) => [k === from ? to : k, v])) : t;
+
 export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} }) {
   const DIR = path.join(mediaDir, '.optimise');
   const jobs = new Map();          // nom → { state: 'attente' | 'examen' | 'conversion' | 'erreur', pct, error }
@@ -153,10 +158,10 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
       if (paused && current?.proc) { try { current.proc.kill(); } catch { /* déjà finie */ } }
       if (!paused) setTimeout(pump, 10);
     },
-    forget(name) { if (!safeName(name)) return; const e = store.opt[name]; delete store.opt[name]; delete store.optSeen[name]; jobs.delete(name); const i = queue.indexOf(name); if (i >= 0) queue.splice(i, 1); if (e?.file && !Object.values(store.opt).some(x => x.file === e.file)) fsp.rm(path.join(DIR, e.file), { force: true }).catch(() => {}); save(); },
+    forget(name) { if (!safeName(name)) return; const e = store.opt[name]; store.opt = without(store.opt, name); store.optSeen = without(store.optSeen, name); jobs.delete(name); const i = queue.indexOf(name); if (i >= 0) queue.splice(i, 1); if (e?.file && !Object.values(store.opt).some(x => x.file === e.file)) fsp.rm(path.join(DIR, e.file), { force: true }).catch(() => {}); save(); },
     rename(from, to) {
       if (!safeName(from) || !safeName(to)) return;
-      for (const k of ['opt', 'optSeen']) if (store[k][from]) { store[k][to] = store[k][from]; delete store[k][from]; }
+      store.opt = renamed(store.opt, from, to); store.optSeen = renamed(store.optSeen, from, to);
       save(); const i = queue.indexOf(from); if (i >= 0) queue[i] = to;
     },
     /** Examine (sans convertir) les vidéos jamais vues, pour proposer d'alléger les lourdes déjà importées. Une à la fois,
