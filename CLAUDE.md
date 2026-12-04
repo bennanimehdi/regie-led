@@ -131,3 +131,8 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   le binaire de la cible, `afterPack.cjs` vérifie son architecture (`lipo`) ; rien ne se convertit tant qu'une sortie est
   ouverte, l'original n'est jamais touché. En e2e, envoyer l'état à la sortie par `BroadcastChannel` depuis la régie plutôt que
   de simuler un double-clic (les outils de test cliquent parfois à côté ; le double-clic de la médiathèque marche bien).
+- **2026-12-04 — Le rangement effaçait la conversion en cours.** Sur le Mac GitHub (lent), `tidy()` lancé 3 s après le
+  démarrage supprimait le fichier temporaire d'une conversion déjà commencée. Invisible sur un Mac rapide. Règle : tout
+  nettoyage de dossier épargne le travail en cours ; quand un test ne passe qu'en CI, faire afficher l'état complet dans
+  l'erreur avant de chercher (« absente » a donné la cause en un run). Remarque CodeQL déjà connue sur `main` : ne pas
+  réécrire la ligne signalée, sinon elle revient comme nouvelle alerte et bloque la fusion.
