@@ -48,14 +48,18 @@ export function ffmpegArgs(src, out, size, info) {
 }
 
 /** File d'attente des conversions d'un dossier de médias. `ffmpeg` = chemin du convertisseur (null : fonction désactivée). */
+/** Nom de fichier utilisable comme clé (jamais une propriété spéciale d'objet). */
+const safeName = n => typeof n === 'string' && n !== '' && !['__proto__', 'constructor', 'prototype'].includes(n);
+
 export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} }) {
   const DIR = path.join(mediaDir, '.optimise');
   const jobs = new Map();          // nom → { state: 'attente' | 'examen' | 'conversion' | 'erreur', pct, error }
   const queue = [];                // noms en attente, dans l'ordre
   let comp = { w: 1920, h: 1080 }, paused = false, current = null, stopped = false, scanning = false;
   const ok = !!ffmpeg && fs.existsSync(ffmpeg);
-  store.opt ||= {};                // nom → { hash, w, h, ow, oh, codec, file, skip, at }
-  store.optSeen ||= {};
+  // Tables sans prototype : un nom de fichier comme « __proto__ » reste une simple clé.
+  store.opt = Object.assign(Object.create(null), store.opt);   // nom → { hash, w, h, ow, oh, codec, file, skip, at }
+  store.optSeen = Object.assign(Object.create(null), store.optSeen);
   // L'application se ferme (ou le serveur s'arrête) : le convertisseur ne doit pas lui survivre.
   process.once('exit', () => { try { current?.proc.kill(); } catch { /* déjà fini */ } });            // nom → { size, mtime, ow, oh, codec } : vidéos déjà examinées (pour signaler les lourdes)
 
@@ -140,7 +144,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
       for (const [name, e] of Object.entries(store.opt)) if (e.skip && targetSize({ w: e.ow, h: e.oh, codec: e.codec }, comp)) this.add(name);
     },
     add(name) {
-      if (!ok || !name || queue.includes(name) || jobs.get(name)?.state === 'conversion') return;
+      if (!ok || !safeName(name) || queue.includes(name) || jobs.get(name)?.state === 'conversion') return;
       queue.push(name); jobs.set(name, { state: 'attente', pct: 0 }); setTimeout(pump, 10);
     },
     /** Pendant le show (une sortie ouverte) : rien ne tourne ; la conversion en cours est arrêtée et remise en file. */
@@ -149,8 +153,9 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
       if (paused && current?.proc) { try { current.proc.kill(); } catch { /* déjà finie */ } }
       if (!paused) setTimeout(pump, 10);
     },
-    forget(name) { const e = store.opt[name]; delete store.opt[name]; delete store.optSeen[name]; jobs.delete(name); const i = queue.indexOf(name); if (i >= 0) queue.splice(i, 1); if (e?.file && !Object.values(store.opt).some(x => x.file === e.file)) fsp.rm(path.join(DIR, e.file), { force: true }).catch(() => {}); save(); },
+    forget(name) { if (!safeName(name)) return; const e = store.opt[name]; delete store.opt[name]; delete store.optSeen[name]; jobs.delete(name); const i = queue.indexOf(name); if (i >= 0) queue.splice(i, 1); if (e?.file && !Object.values(store.opt).some(x => x.file === e.file)) fsp.rm(path.join(DIR, e.file), { force: true }).catch(() => {}); save(); },
     rename(from, to) {
+      if (!safeName(from) || !safeName(to)) return;
       for (const k of ['opt', 'optSeen']) if (store[k][from]) { store[k][to] = store[k][from]; delete store[k][from]; }
       save(); const i = queue.indexOf(from); if (i >= 0) queue[i] = to;
     },
@@ -174,7 +179,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
     },
     /** État pour la régie : copies prêtes, conversions en cours, vidéos lourdes jamais converties. */
     status() {
-      const files = {};
+      const files = Object.create(null);
       for (const [name, e] of Object.entries(store.opt)) files[name] = e.skip ? { skip: true, ow: e.ow, oh: e.oh } : { url: '/media-opt/' + encodeURIComponent(e.file), w: e.w, h: e.h, ow: e.ow, oh: e.oh, codec: e.codec };
       for (const [name, j] of jobs) files[name] = { ...(files[name] || {}), job: j.state, pct: j.pct, ...(j.error ? { error: j.error } : {}) };
       const heavy = Object.entries(store.optSeen).filter(([n, e]) => !files[n] && !e.bad && fs.existsSync(path.join(mediaDir, n)) && targetSize({ w: e.ow, h: e.oh, codec: e.codec }, comp)).map(([n, e]) => ({ name: n, w: e.ow, h: e.oh, codec: e.codec }));

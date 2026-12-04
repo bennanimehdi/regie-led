@@ -78,7 +78,8 @@ class VideoSource extends Base {
     const v = this.v = document.createElement('video');
     // Copie allégée (même vidéo à la taille du mur, en H.264) si le serveur en a fait une : choisie à la création de la source
     // seulement, jamais en pleine lecture. L'original reste la référence (clip.src).
-    const lite = eng.videoUrl?.(clip.src);
+    let lite = eng.videoUrl?.(clip.src);
+    if (typeof lite !== 'string' || !/^\/media-opt\/[^/?#]+$/.test(lite)) lite = null;   // seulement une copie du serveur local
     v.playsInline = true; v.preload = 'auto'; v.muted = true; v.src = lite || clip.src;
     if (lite) this.note('lue en copie allégée', decodeURIComponent(lite.split('/').pop()));
     v.addEventListener('ended', () => {

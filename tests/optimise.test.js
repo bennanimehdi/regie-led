@@ -127,7 +127,7 @@ test('mur agrandi : la copie trop petite est refaite plus grande ; tidy() retire
   assert.equal(fs.readdirSync(path.join(dir, '.optimise')).length, 1, 'l’ancienne copie est supprimée');
   fs.rmSync(path.join(dir, 'a.mp4'));
   await o.tidy();
-  assert.deepEqual(store.opt, {}); assert.deepEqual(fs.readdirSync(path.join(dir, '.optimise')), []);
+  assert.deepEqual(Object.keys(store.opt), []); assert.deepEqual(fs.readdirSync(path.join(dir, '.optimise')), []);
   o.stop(); await fsp.rm(dir, { recursive: true, force: true });
 });
 
@@ -135,5 +135,15 @@ test('sans convertisseur : fonction désactivée, rien ne plante', () => {
   const o = createOptimiser({ ffmpeg: null, mediaDir: os.tmpdir(), store: {}, save: () => {} });
   o.add('x.mp4'); o.pause(true); o.pause(false); o.setComp({ w: 10, h: 10 });
   assert.equal(o.status().available, false);
-  assert.deepEqual(o.status().files, {});
+  assert.deepEqual(Object.keys(o.status().files), []);
+});
+
+test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîmé', () => {
+  const store = { opt: JSON.parse('{"__proto__": {"file": "x.mp4"}}') }, before = ({}).file;
+  const o = createOptimiser({ ffmpeg: FFMPEG || process.execPath, mediaDir: os.tmpdir(), store, save: () => {} });
+  o.add('__proto__'); o.rename('a.mp4', '__proto__'); o.forget('constructor');
+  assert.equal(({}).file, before);
+  assert.equal(Object.getPrototypeOf(store.opt), null);
+  assert.equal(JSON.parse(JSON.stringify(o.status())).files.__proto__?.url, '/media-opt/x.mp4');
+  o.stop();
 });
