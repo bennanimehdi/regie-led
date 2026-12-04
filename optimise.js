@@ -99,6 +99,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
     if (prev && !prev.skip && prev.hash === hash && prev.w === size.w && prev.h === size.h && fs.existsSync(path.join(DIR, prev.file))) { jobs.delete(name); return; }
     await fsp.mkdir(DIR, { recursive: true });
     const base = `${hash.slice(0, 16)}-${size.w}x${size.h}.mp4`, tmp = path.join(DIR, '.en-cours-' + base);
+    inWork = new Set([base, path.basename(tmp)]);                    // tidy() ne doit pas y toucher
     jobs.set(name, { state: 'conversion', pct: 0, w: size.w, h: size.h });
     log('info', `Vidéo « ${name} » : copie allégée ${info.w}×${info.h} ${info.codec} → ${size.w}×${size.h} h264`);
     try {
@@ -127,6 +128,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
   }
 
   let hashOf = async () => '';
+  let inWork = new Set();                                            // fichiers de la conversion en cours (copie et fichier temporaire)
   async function pump() {
     if (!ok || paused || current || stopped || pump.busy) return;
     const name = queue.shift();
@@ -136,7 +138,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
     catch (e) {
       if (paused) { queue.unshift(name); jobs.set(name, { state: 'attente', pct: 0 }); }   // arrêtée par la pause (sortie ouverte) : elle reprendra
       else { jobs.set(name, { state: 'erreur', pct: 0, error: String(e.message || e).slice(0, 200) }); log('warn', `Vidéo « ${name} » : copie allégée impossible (${String(e.stderr || e.message || e).trim().split('\n').slice(-2).join(' ').slice(0, 300)}) — l'original reste utilisé`); }
-    } finally { pump.busy = false; }
+    } finally { pump.busy = false; inWork = new Set(); }
     setTimeout(pump, 50);
   }
 
@@ -201,7 +203,7 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
       for (const k of ['opt', 'optSeen']) for (const name of Object.keys(store[k])) if (!fs.existsSync(path.join(mediaDir, name))) delete store[k][name];
       save();
       const keep = new Set(Object.values(store.opt).map(e => e.file).filter(Boolean));
-      for (const f of await fsp.readdir(DIR).catch(() => [])) if (!keep.has(f)) await fsp.rm(path.join(DIR, f), { force: true }).catch(() => {});
+      for (const f of await fsp.readdir(DIR).catch(() => [])) if (!keep.has(f) && !inWork.has(f)) await fsp.rm(path.join(DIR, f), { force: true }).catch(() => {});
     },
     stop() { stopped = true; if (current?.proc) { try { current.proc.kill(); } catch { /* déjà finie */ } } },
   };

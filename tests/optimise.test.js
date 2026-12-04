@@ -106,6 +106,19 @@ test('pendant le show (pause) : la conversion en cours s’arrête, puis reprend
   o.stop(); await fsp.rm(dir, { recursive: true, force: true });
 });
 
+test('rangement au démarrage pendant une conversion : la conversion en cours n’est pas effacée', { skip: !FFMPEG && 'convertisseur absent' }, async () => {
+  const { dir, o } = setup();
+  makeVideo(path.join(dir, 'longue 4K.mp4'), 3840, 2160, 3);
+  o.setComp({ w: 1026, h: 769 });
+  o.add('longue 4K.mp4');
+  await until(() => fs.existsSync(path.join(dir, '.optimise')) && fs.readdirSync(path.join(dir, '.optimise')).some(f => f.startsWith('.en-cours-')));
+  await o.tidy();                                                  // ce que fait le serveur 3 s après le lancement
+  const st = await until(() => { const f = o.status().files['longue 4K.mp4']; return (f?.url || f?.error) && !(f.job && f.job !== 'erreur') && f; });
+  assert.equal(st.error, undefined, 'conversion abîmée par le rangement : ' + st.error);
+  assert.equal(st.w, 1920);
+  o.stop(); await fsp.rm(dir, { recursive: true, force: true });
+});
+
 test('fichier abîmé : erreur notée, aucune copie, la régie garde l’original', { skip: !FFMPEG && 'convertisseur absent' }, async () => {
   const { dir, o, logs } = setup();
   fs.writeFileSync(path.join(dir, 'abime.mp4'), Buffer.alloc(5000, 7));
