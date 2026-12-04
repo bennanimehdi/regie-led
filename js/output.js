@@ -78,8 +78,10 @@ setInterval(() => {
     if (!s.v) continue;
     let m = meters.get(id);
     if (!m || (!m.m.ok && Date.now() - m.at > 1000)) { m?.m.dispose(); m = { m: new Meter(s.stream || s.v), at: Date.now() }; meters.set(id, m); }
-    if (m.m.ok) { const v = m.m.level(); l[id] = { in: v, out: s.v.muted ? 0 : v * (s.v.volume ?? 1) }; }
-    else l[id] = { in: -1, out: -1 };                                  // pas de piste audio
+    // Une vidéo partagée par plusieurs zones : le même niveau pour chacun de ses clips.
+    const lv = m.m.ok ? { in: m.m.level(), out: 0 } : { in: -1, out: -1 };         // in -1 : pas de piste audio
+    if (m.m.ok) lv.out = s.v.muted ? 0 : lv.in * (s.v.volume ?? 1);
+    for (const c of eng.clipsOf ? eng.clipsOf(id) : [id]) l[c] = lv;
   }
   for (const id of [...meters.keys()]) if (!eng.sources.has(id)) { meters.get(id).m.dispose(); meters.delete(id); }
   if (meters.size && isMain) bc.postMessage({ t: 'levels', l, run: meterRunning() });
@@ -102,9 +104,11 @@ function healthSample() {
   return { late: d.filter(x => x > Math.max(20, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
     dropped: dd, videos, heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
 }
-function loop() {
+function loop(ts) {
   requestAnimationFrame(loop);
-  const tnow = performance.now(); if (hl.last) hl.d.push(tnow - hl.last); hl.last = tnow;
+  // Heure de l'image donnée par le navigateur (calée sur le rafraîchissement de l'écran), pas l'heure où ce code tourne : sur le
+  // HP, un PC occupé décalait l'appel de quelques ms et comptait « 15 saccades/s » à 60 i/s, image la plus lente 29 ms (rien de visible).
+  const tnow = Number.isFinite(ts) ? ts : performance.now(); if (hl.last) hl.d.push(tnow - hl.last); hl.last = tnow;
   if (!state) return;
   const c = eng.canvas, o = me();
   if (isMain) {
