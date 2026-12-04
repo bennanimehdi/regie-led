@@ -118,3 +118,6 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   retournés, la sortie non. Règle : une ImageBitmap envoyée à WebGL se retourne à sa création (`imageOrientation: 'flipY'`) ;
   tester tout changement d'envoi de texture en lisant un pixel (`readPixels`) avec une image haut/bas de couleurs différentes,
   dans la sortie **et** dans un aperçu.
+- **2026-12-04 — GitHub sans Mac pendant un show.** La gate G4 Mac est restée 3 fois sans machine (« not acquired by Runner »,
+  annulée à 15 min), donc pas de publication du tout. Règle : ne pas relancer en boucle ; lire l'annotation du job, et si c'est
+  la capacité GitHub, publier en deux fois (`gh workflow run release.yml --ref <tag> -f systemes=windows`, puis `systemes=mac`).
