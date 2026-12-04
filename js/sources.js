@@ -80,8 +80,9 @@ class VideoSource extends Base {
     // seulement, jamais en pleine lecture. L'original reste la référence (clip.src).
     const m = /^\/media-opt\/([^/?#]+)$/.exec(String(eng.videoUrl?.(clip.src) || ''));
     const lite = m ? '/media-opt/' + m[1] : null;                    // seulement une copie du serveur local
-    v.playsInline = true; v.preload = 'auto'; v.muted = true; v.src = lite || clip.src;
-    if (lite) this.note('lue en copie allégée', decodeURIComponent(lite.split('/').pop()));
+    v.playsInline = true; v.preload = 'auto'; v.muted = true; v.src = clip.src;
+    // Remplacée dans la même étape : le navigateur ne charge que la copie (le chargement démarre après cette étape).
+    if (lite) { v.src = lite; this.note('lue en copie allégée', decodeURIComponent(m[1])); }
     v.addEventListener('ended', () => {
       if (this.clip.end === 'next') { if (!this.endedSent) { this.endedSent = true; eng.onEnded?.(this.clip.id); } }
       else if (this.loops()) { v.currentTime = this.seg().a; this.play(); }        // boucle avec un point de début : on repart de là
