@@ -118,7 +118,7 @@ jobs:
         run: npm run e2e
       - name: Preuves en cas d'échec (vidéos, captures, traces)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: e2e-${{ matrix.label }}
           path: |
