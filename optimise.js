@@ -110,10 +110,14 @@ export function createOptimiser({ ffmpeg, mediaDir, store, save, log = () => {} 
       await fsp.rm(tmp, { force: true }).catch(() => {});
       throw e;
     } finally { current = null; }
-    const check = await probe(tmp);                              // la copie doit se relire, à la bonne taille
-    if (!check || check.codec !== 'h264' || Math.abs(check.w - size.w) > 2 || Math.abs(check.h - size.h) > 2) {
+    // La copie doit se relire, à la bonne taille (deuxième essai une demi-seconde plus tard : disque lent).
+    const good = c => c && c.codec === 'h264' && Math.abs(c.w - size.w) <= 2 && Math.abs(c.h - size.h) <= 2;
+    let check = await probe(tmp);
+    if (!good(check)) { await new Promise(r => setTimeout(r, 500)); check = await probe(tmp); }
+    if (!good(check)) {
+      const st = await fsp.stat(tmp).catch(() => null);
       await fsp.rm(tmp, { force: true }).catch(() => {});
-      throw new Error('la copie ne se relit pas correctement');
+      throw new Error(`la copie ne se relit pas correctement (${check ? `${check.codec} ${check.w}×${check.h}` : 'illisible'}, ${st ? Math.round(st.size / 1e3) + ' ko' : 'absente'})`);
     }
     await fsp.rename(tmp, path.join(DIR, base));
     if (prev?.file && prev.file !== base && !Object.entries(store.opt).some(([n, e]) => n !== name && e.file === prev.file)) await fsp.rm(path.join(DIR, prev.file), { force: true }).catch(() => {});
