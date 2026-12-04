@@ -10,10 +10,12 @@ class Base {
   note(what, detail) { this.eng.note?.(`« ${this.clip?.name || String(this.clip?.src || '').split('/').pop() || 'vidéo'} » ${what}${detail ? ' ' + detail : ''}`); }
   start(t0) { this.t0 = t0; }
   update() {}
-  upload(el) {
+  /** `flipped` : image déjà retournée (ImageBitmap créée avec imageOrientation 'flipY') ; WebGL ignore UNPACK_FLIP_Y pour
+   *  une ImageBitmap, il faut donc la retourner à sa création, sinon l'image s'affiche la tête en bas. */
+  upload(el, flipped = false) {
     const gl = this.gl;
     gl.bindTexture(gl.TEXTURE_2D, this.tex);
-    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !flipped);
     try { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, el); } catch { /* image pas encore décodable */ }
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   }
@@ -207,11 +209,11 @@ class ImageSource extends Base {
       const max = this.eng.role === 'output' || !this.eng.maxW ? 4096 : this.eng.maxW * 2, k = Math.min(1, max / Math.max(this.w, this.h));
       let src = img;
       if (k < 1 && typeof createImageBitmap === 'function') {
-        try { src = await createImageBitmap(img, { resizeWidth: Math.round(this.w * k), resizeHeight: Math.round(this.h * k), resizeQuality: 'high' }); } catch { src = img; }
+        try { src = await createImageBitmap(img, { resizeWidth: Math.round(this.w * k), resizeHeight: Math.round(this.h * k), resizeQuality: 'high', imageOrientation: 'flipY' }); } catch { src = img; }
         this.note?.('très grande image réduite', `${this.w}×${this.h} → ${Math.round(this.w * k)}×${Math.round(this.h * k)}`);
       }
       if (this.gone) return;
-      this.upload(src); if (src !== img) src.close?.();
+      this.upload(src, src !== img); if (src !== img) src.close?.();
       this.ready = true;
     };
     img.onerror = () => { this.error = true; };
