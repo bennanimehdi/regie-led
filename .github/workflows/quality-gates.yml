@@ -86,13 +86,13 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v4
-      - uses: github/codeql-action/init@v3
+      - uses: github/codeql-action/init@v4
         with:
           languages: javascript-typescript
           queries: security-extended
           config: |
             paths-ignore: [js/pdf.min.js, js/pdf.worker.min.js, node_modules, dist]
-      - uses: github/codeql-action/analyze@v3
+      - uses: github/codeql-action/analyze@v4
 
   application:
     name: G4 · Application ${{ matrix.label }} (empaquetage, taille, tests de bout en bout)
