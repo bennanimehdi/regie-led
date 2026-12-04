@@ -113,3 +113,8 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   puce Intel, et les attentes des vidéos restaient. OBS lit chaque vidéo une fois ; la régie la lisait 2 à 3 fois (sortie +
   aperçus). Règle : sur un PC juste, alléger d'abord la régie (aperçus), jamais la sortie ; tester à 1536 px de large (portable
   Windows à 125 %) : la barre du haut y débordait et cachait « Ouvrir la sortie ».
+- **2026-12-04 — Affiches la tête en bas dans Préparation.** La réduction des grandes images (bêta 20) passait par
+  `createImageBitmap`, et WebGL ignore `UNPACK_FLIP_Y` pour une ImageBitmap : seuls les aperçus (images réduites) étaient
+  retournés, la sortie non. Règle : une ImageBitmap envoyée à WebGL se retourne à sa création (`imageOrientation: 'flipY'`) ;
+  tester tout changement d'envoi de texture en lisant un pixel (`readPixels`) avec une image haut/bas de couleurs différentes,
+  dans la sortie **et** dans un aperçu.
