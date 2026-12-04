@@ -141,5 +141,8 @@
       "shortcutName": "Régie LED",
       "uninstallDisplayName": "Régie LED ${version}"
     }
+  },
+  "overrides": {
+    "tar": "^8.1.2"
   }
 }
