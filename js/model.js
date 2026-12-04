@@ -348,3 +348,25 @@ export function normalizeStage3d(st, slices) {
   }
   return { screens };
 }
+
+/* ---------- vidéos allégées : taille des copies (serveur : optimise.js ; régie : choix copie ou original) ---------- */
+/** Plus petit côté jamais descendu en dessous de 1080 : le 1080p reste la référence, même pour un petit mur. */
+export const OPT_MIN_SIDE = 1080;
+/** Taille d'une copie allégée pour une composition comp = {w, h} : de quoi couvrir toute la composition pixel pour pixel, au
+ *  moins du 1080p (plus petit côté), jamais plus grande que l'original. null = pas la peine (déjà légère, en H.264). */
+export function optTargetSize(info, comp) {
+  if (!info?.w || !info?.h) return null;
+  const cw = Math.max(1, +comp?.w || 1920), ch = Math.max(1, +comp?.h || 1080);
+  const k = Math.min(1, Math.max(cw / info.w, ch / info.h, OPT_MIN_SIDE / Math.min(info.w, info.h)));
+  const even = x => Math.max(2, Math.round(x / 2) * 2);
+  const w = even(info.w * k), h = even(info.h * k);
+  const smaller = w * h <= info.w * info.h * 0.6;              // au moins 40 % de pixels en moins, sinon ce n'est pas la peine
+  if (!smaller && info.codec === 'h264') return null;
+  return { w, h };
+}
+/** La copie suffit-elle pour cette composition ? (mur agrandi depuis : on revient à l'original, plus net.) */
+export function optCopyFits(entry, comp) {
+  if (!entry?.w || !entry?.ow) return false;
+  const need = optTargetSize({ w: entry.ow, h: entry.oh, codec: 'autre' }, comp);
+  return !need || (entry.w >= need.w - 2 && entry.h >= need.h - 2);
+}

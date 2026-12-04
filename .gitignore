@@ -11,3 +11,4 @@ build/icons/
 # Résultats des tests de bout en bout
 test-results/
 playwright-report/
+build/ffmpeg-cible/

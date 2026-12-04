@@ -1,7 +1,7 @@
 {
   "name": "regie-led",
   "productName": "Régie LED",
-  "version": "0.2.0-beta.21",
+  "version": "0.2.0-beta.22",
   "description": "Bennani Events Régie LED — pilotage simple d'écrans géants à LED : clips, textes, caméra, effets, conducteur et mapping en formes libres.",
   "private": true,
   "type": "module",
@@ -40,6 +40,7 @@
     "electron": "^45.3.0",
     "electron-builder": "^26.18.0",
     "eslint": "^9.39.5",
+    "ffmpeg-static": "5.3.0",
     "globals": "^16.5.0",
     "pdfjs-dist": "4.10.38"
   },
@@ -54,6 +55,7 @@
     "files": [
       "electron/**",
       "serve.js",
+      "optimise.js",
       "index.html",
       "output.html",
       "logo.png",
@@ -110,6 +112,10 @@
         {
           "from": "build/InfoPlist.strings",
           "to": "en.lproj/InfoPlist.strings"
+        },
+        {
+          "from": "build/ffmpeg-cible",
+          "to": "ffmpeg"
         }
       ]
     },
@@ -127,7 +133,13 @@
           ]
         }
       ],
-      "artifactName": "Regie-LED-${version}-win-${arch}.${ext}"
+      "artifactName": "Regie-LED-${version}-win-${arch}.${ext}",
+      "extraResources": [
+        {
+          "from": "build/ffmpeg-cible",
+          "to": "ffmpeg"
+        }
+      ]
     },
     "nsis": {
       "oneClick": false,
@@ -140,7 +152,8 @@
       "language": "1036",
       "shortcutName": "Régie LED",
       "uninstallDisplayName": "Régie LED ${version}"
-    }
+    },
+    "beforePack": "electron/beforePack.cjs"
   },
   "overrides": {
     "tar": "^8.1.2"

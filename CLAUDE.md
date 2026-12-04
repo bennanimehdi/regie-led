@@ -121,3 +121,13 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-04 — GitHub sans Mac pendant un show.** La gate G4 Mac est restée 3 fois sans machine (« not acquired by Runner »,
   annulée à 15 min), donc pas de publication du tout. Règle : ne pas relancer en boucle ; lire l'annotation du job, et si c'est
   la capacité GitHub, publier en deux fois (`gh workflow run release.yml --ref <tag> -f systemes=windows`, puis `systemes=mac`).
+- **2026-12-04 — Même vidéo dans 5 zones = 5 décodages.** Mehdi met une copie du clip dans chaque zone (il ne veut pas d'une
+  vidéo étalée sur le calque). Le moteur indexait les sources par clip : HP à 30 i/s. Désormais les sources sont indexées par
+  « id de source » (`rt.cur.sid`) et une vidéo aux mêmes réglages lancée au même instant est partagée (`launch`, `shareKey`).
+  Règle : tout code qui cherche la source d'un calque passe par `rt.cur.sid`, jamais `sources.get(clipId)`. Au passage, les
+  « saccades » étaient mesurées avec `performance.now()` dans la boucle (fausses alertes à 60 i/s) : utiliser l'heure du rAF.
+- **2026-12-04 — Convertisseur livré dans l'app (bêta 22).** ffmpeg-static ne contient que le binaire de la machine qui
+  construit : l'app Mac Intel construite sur Apple Silicon aurait eu un ffmpeg arm64. Règle : `electron/beforePack.cjs` prépare
+  le binaire de la cible, `afterPack.cjs` vérifie son architecture (`lipo`) ; rien ne se convertit tant qu'une sortie est
+  ouverte, l'original n'est jamais touché. En e2e, envoyer l'état à la sortie par `BroadcastChannel` depuis la régie plutôt que
+  de simuler un double-clic (les outils de test cliquent parfois à côté ; le double-clic de la médiathèque marche bien).

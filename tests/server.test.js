@@ -81,3 +81,28 @@ test('version des fichiers (rechargement de la sortie)', async () => {
   const v = await (await get('/api/version')).json();
   assert.ok(v.v > 0);
 });
+
+test('vidéo 4K importée : copie allégée servie à part, supprimée avec l’original', async t => {
+  if (!srv.optimiser.available) return t.skip('convertisseur absent');
+  const { execFileSync } = await import('node:child_process');
+  const { createRequire } = await import('node:module');
+  const ff = createRequire(import.meta.url)('ffmpeg-static');
+  // Vidéo d'essai 4K fabriquée en mémoire (MP4 fragmenté écrit sur la sortie de ffmpeg).
+  const bytes = execFileSync(ff, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=3840x2160:rate=30', '-t', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'], { maxBuffer: 64 << 20 });
+  await fetch(srv.url + '/api/optimise', { method: 'POST', body: JSON.stringify({ comp: { w: 1026, h: 769 } }) });
+  const up = await (await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'POST', body: bytes })).json();
+  assert.equal(up.name, 'Boucle 4K.mp4');
+  let f;
+  let st;
+  for (let i = 0; i < 900 && !(f?.url && !f.job) && !f?.error; i++) { await new Promise(r => setTimeout(r, 100)); st = await (await get('/api/optimise')).json(); f = st.files['Boucle 4K.mp4']; }
+  assert.ok(f?.url, 'copie prête — état du convertisseur : ' + JSON.stringify(st));
+  assert.deepEqual([f.w, f.h, f.ow, f.oh], [1920, 1080, 3840, 2160]);
+  const r = await fetch(srv.url + f.url, { headers: { Range: 'bytes=0-99' } });
+  assert.equal(r.status, 206); assert.equal(r.headers.get('content-type'), 'video/mp4');
+  assert.equal((await get('/media-opt/..%2f..%2fdata%2fshow.json')).status, 404);
+  assert.equal((await get('/media-opt/inconnu.mp4')).status, 404);
+  const list = await (await get('/api/media')).json();
+  assert.ok(!list.some(m => m.name.startsWith('.')), 'la copie n’apparaît pas dans la médiathèque');
+  await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'DELETE' });
+  assert.equal((await fetch(srv.url + f.url)).status, 404, 'copie supprimée avec l’original');
+});

@@ -392,8 +392,10 @@ app.whenReady().then(async () => {
   const trash = p => shell.trashItem(p);                          // nettoyage de l'espace disque : vers la corbeille (récupérable)
   // Mac : l'application (« …/Regie LED.app ») que le pilote PowerPoint remet devant après avoir lancé le diaporama, au lieu de Chrome.
   const frontApp = process.platform === 'darwin' ? path.resolve(process.execPath, '..', '..', '..') : '';
-  try { srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 4410, trash, frontApp }); }
-  catch (e) { log.warn(`Port 4410 indisponible (${e.code || e.message}) : port libre au hasard, les réglages du navigateur ne seront pas conservés.`); srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 0, trash, frontApp }); }
+  // Convertisseur vidéo (vidéos allégées) : livré dans Resources/ffmpeg ; en développement, serve.js prend celui de ffmpeg-static.
+  const ffmpeg = packaged ? path.join(process.resourcesPath, 'ffmpeg', 'ffmpeg' + (process.platform === 'win32' ? '.exe' : '')) : undefined;
+  try { srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 4410, trash, frontApp, ffmpeg }); }
+  catch (e) { log.warn(`Port 4410 indisponible (${e.code || e.message}) : port libre au hasard, les réglages du navigateur ne seront pas conservés.`); srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 0, trash, frontApp, ffmpeg }); }
   log.info(`Régie LED ${app.getVersion()} — serveur ${srv.url} — shows : ${dataDir} — médias : ${mediaDir}`);
   log.info(`Mode d'affichage : ${GFX_MODES[gfxMode].label} ; décodage vidéo : ${hwDecodeNow ? 'carte graphique' : 'processeur'}${typeof settings.hwDecode === 'boolean' ? '' : ' (automatique)'} ; plein écran de la sortie : ${outFsMode() === 'borderless' ? 'fenêtre sans bordure' : 'plein écran du système'}`);
   // Lu une fois le processus graphique prêt : lu ici directement, l'état affichait « disabled_software » alors que la carte était active.

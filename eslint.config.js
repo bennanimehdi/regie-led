@@ -15,6 +15,6 @@ export default [
     },
   },
   { files: ['js/**/*.js'], languageOptions: { globals: { ...globals.browser } } },
-  { files: ['serve.js', 'electron/**/*.js', 'tests/**/*.js', 'scripts/**/*.js', 'e2e/**/*.js', '*.config.js'], languageOptions: { globals: { ...globals.node } } },
+  { files: ['serve.js', 'optimise.js', 'electron/**/*.js', 'tests/**/*.js', 'scripts/**/*.js', 'e2e/**/*.js', '*.config.js'], languageOptions: { globals: { ...globals.node } } },
   { files: ['**/*.cjs'], languageOptions: { sourceType: 'commonjs', globals: { ...globals.node, ...globals.browser } } },
 ];

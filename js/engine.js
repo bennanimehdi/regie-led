@@ -283,7 +283,8 @@ export class Engine {
     gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    this.sources = new Map();       // clipId → {src, sig, used}
+    this.sources = new Map();       // id de source → {src, sig, used} ; id = clipId, ou « v<n>:<clipId> » pour une vidéo partageable
+    this.sidN = 0;
     this.rt = {};                   // layerId → état de lecture du calque
     this.cw = 0; this.ch = 0;
     this.audio = 0.5;               // niveau sonore 0..1 (0,5 = neutre tant que le micro est coupé)
@@ -365,7 +366,7 @@ export class Engine {
   /** Calques à rendre : ceux de la scène que l'état de lecture désigne (live.sceneId), sinon la scène en cours d'édition. */
   layers() { const { show, live } = this; return (live?.sceneId && show.scenes?.find(s => s.id === live.sceneId)?.layers) || show.layers; }
   syncLayers(now) {
-    const { show, live } = this, layers = this.layers();
+    const { show, live } = this, layers = this.layers(), restarts = [];
     for (const layer of layers) {
       const L = live.layers?.[layer.id] || { clipId: null, t0: 0 };
       const rt = this.rt[layer.id] || (this.rt[layer.id] = { cur: null, prev: null, key: null, fade: 0, fadeT0: 0, started: true });
@@ -374,7 +375,7 @@ export class Engine {
       if (key === rt.key) continue;
       const first = rt.key === null;
       rt.key = key;
-      if (rt.cur && rt.cur.clipId === clipId) { this.source(clipId, now)?.src.start(L.t0); continue; }   // relance du même clip
+      if (rt.cur && rt.cur.clipId === clipId) { restarts.push({ rt, t0: L.t0, clip: show.clips[clipId] }); continue; }   // relance du même clip (aussi pause / reprise)
       rt.prev = rt.started ? rt.cur : rt.prev;
       rt.cur = clipId ? { clipId } : null;
       rt.t0 = L.t0;
@@ -382,9 +383,55 @@ export class Engine {
       rt.tr = L.tr || 'fade';
       rt.started = false;
       rt.late = first || now - L.t0 > rt.fade + 2500;      // fenêtre ouverte en cours de show : pas de fondu
-      if (rt.cur) this.source(clipId, now)?.src.start(L.t0);
+      if (rt.cur) this.launch(rt, show.clips[clipId], L.t0, now);
     }
     for (const id of Object.keys(this.rt)) if (!layers.some(l => l.id === id)) delete this.rt[id];
+    // Relances : une vidéo partagée repart sur place si tous ses calques repartent au même instant (scène relancée, mise en
+    // pause ensemble) ; sinon le calque relancé prend sa propre lecture et les autres zones continuent sans à-coup.
+    const done = new Set();
+    for (const r of restarts) {
+      const sid = r.rt.cur.sid, k = this.sources.get(sid)?.share;
+      // Une autre lecture de la même vidéo vient de repartir au même instant : ce calque la rejoint (les lectures se regroupent).
+      const join = k && [...this.sources].find(([id, e]) => id !== sid && e.share === k && e.t0 === r.t0);
+      if (join) { r.rt.cur.sid = join[0]; continue; }
+      if (done.has(sid)) continue;
+      const together = this.usersOf(sid).every(u => restarts.some(x => x.rt === u && x.t0 === r.t0));
+      if (together) { done.add(sid); const e = this.source(sid, now, r.clip); if (e) { e.src.start(r.t0); e.t0 = r.t0; } }
+      else this.launch(r.rt, r.clip, r.t0, now, sid);
+    }
+  }
+
+  /** Réglages qui permettent à plusieurs zones de partager UNE lecture d'une même vidéo (même fichier, vitesse, découpe, fin).
+   *  HP à puce Intel : la même vidéo dans 5 zones était décodée 5 fois → 30 images/s et saccades. Chaque zone l'affiche
+   *  toujours en entier, avec son propre cadrage et ses effets (ils viennent du clip, pas de la source). Pas pour « enchaîner
+   *  la suite » : chaque clip doit voir sa propre fin. */
+  shareKey(clip) {
+    if (clip?.type !== 'video' || clip.end === 'next' || !clip.src) return null;
+    return [sourceSig(clip), +clip.speed || 1, +clip.start || 0, +clip.stop || 0, clip.end || 'loop'].join('|');
+  }
+  /** Calques qui affichent cette source (clip en cours ou en train de s'effacer). */
+  usersOf(sid) { return Object.values(this.rt).filter(rt => rt.cur?.sid === sid || rt.prev?.sid === sid); }
+  /** Clips affichés par une source (vumètres : la régie attend un niveau par clip). */
+  clipsOf(sid) {
+    const ids = new Set();
+    for (const rt of Object.values(this.rt)) for (const x of [rt.cur, rt.prev]) if (x?.sid === sid) ids.add(x.clipId);
+    return ids.size ? [...ids] : [sid];
+  }
+  /** Démarre le clip d'un calque à t0 : une vidéo déjà lancée au même instant avec les mêmes réglages (scène qui remplit
+   *  plusieurs zones) est rejointe au lieu d'être ouverte une fois de plus. `avoid` = source à quitter (relance d'un seul calque). */
+  launch(rt, clip, t0, now, avoid) {
+    const k = this.shareKey(clip);
+    let sid = rt.cur.clipId;
+    if (k) {
+      sid = null;
+      for (const [id, e] of this.sources) if (id !== avoid && e.share === k && e.t0 === t0) { sid = id; break; }
+      sid ||= 'v' + (++this.sidN) + ':' + rt.cur.clipId;
+    }
+    rt.cur.sid = sid;
+    const fresh = !this.sources.has(sid), e = this.source(sid, now, clip);
+    if (!e) return;
+    if (k) e.share = k;
+    if (fresh || !k || e.t0 !== t0) { e.src.start(t0); e.t0 = t0; }
   }
 
   /** Masque d'une forme libre : le polygone dessiné, blanc sur noir, dans une texture (ligne 0 = haut de la zone, retournée à l'envoi). */
@@ -482,12 +529,18 @@ export class Engine {
     this.syncLayers(now);
     const env = { beat: (now - (live.beat0 || 0)) / 60000 * (show.bpm || 120), audio: this.audio };
     this.stamp = (this.stamp || 0) + 1;
-    const prep = (id, rect) => {
-      const e = this.source(id, now);
+    const prep = (x, clip, rect) => {
+      // Réglage changé sur un seul des clips d'une vidéo partagée (vitesse, fichier, découpe) : ce calque reprend sa propre lecture.
+      const e0 = this.sources.get(x.sid);
+      if (x === this.rt[x.layer]?.cur && e0?.share && e0.share !== this.shareKey(clip) && this.usersOf(x.sid).length > 1) this.launch(this.rt[x.layer], clip, this.rt[x.layer].t0, now, x.sid);
+      const e = this.source(x.sid || x.clipId, now, clip);
       const tw = rect ? Math.max(2, Math.round(rect.w * this.cw)) : this.cw, th = rect ? Math.max(2, Math.round(rect.h * this.ch)) : this.ch;
       if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; e.src.update(now, env, tw, th); }
       return e;
     };
+
+    // Son d'une source partagée par plusieurs calques : le plus fort de leurs fondus (pas la somme : une seule lecture).
+    const setGain = (e, g) => { if (e.gainStamp !== this.stamp) { e.gainStamp = this.stamp; e.src.gain = g; } else e.src.gain = Math.max(e.src.gain, g); };
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo);
     gl.viewport(0, 0, this.cw, this.ch);
@@ -500,9 +553,10 @@ export class Engine {
       const opaqueRect = layer.opaque && layer.zone ? this.zoneRect(layer, null) : null;   // la zone cache ce qui est derrière, tant qu'un clip y joue
       const curClip = rt.cur && show.clips[rt.cur.clipId], prevClip = rt.prev && show.clips[rt.prev.clipId];
       const curRect = curClip ? this.zoneRect(layer, curClip) : null, prevRect = prevClip ? this.zoneRect(layer, prevClip) : null;
-      const cur = rt.cur ? prep(rt.cur.clipId, curRect) : null;
+      if (rt.cur) rt.cur.layer = layer.id;
+      const cur = rt.cur ? prep(rt.cur, curClip, curRect) : null;
       if (cur) cur.src.pausedAt = +(live.layers?.[layer.id]?.pausedAt) || 0;      // clip en pause (compte à rebours, vidéo…) : l'horloge de la source s'arrête à cet instant
-      const prev = rt.prev ? prep(rt.prev.clipId, prevRect) : null;
+      const prev = rt.prev ? prep(rt.prev, prevClip, prevRect) : null;
       if (!rt.started && (!rt.cur || !cur || cur.src.ready || cur.src.error || now - rt.t0 > 4000)) {
         rt.started = true;
         rt.fadeT0 = rt.late ? rt.t0 : Math.max(rt.t0, now - 20);     // le fondu démarre quand l'image est prête
@@ -511,9 +565,10 @@ export class Engine {
       if (rt.started) t = rt.fade > 0 ? Math.min(1, (now - rt.fadeT0) / rt.fade) : 1;
       if (rt.started && t >= 1) rt.prev = null;
       // Le son suit le fondu : le clip qui s'efface baisse, celui qui arrive monte (appliqué par la source à l'image suivante).
-      if (prev) prev.src.gain = rt.prev ? 1 - t : 0;
-      if (cur) cur.src.gain = rt.started ? t : 0;
-      if (layer.mute || layer.opacity <= 0) { if (cur) cur.src.gain = 0; if (prev) prev.src.gain = 0; continue; }
+      const mute = layer.mute || layer.opacity <= 0;
+      if (prev) setGain(prev, rt.prev && !mute ? 1 - t : 0);
+      if (cur) setGain(cur, rt.started && !mute ? t : 0);
+      if (mute) continue;
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerT.fbo);
       gl.viewport(0, 0, this.cw, this.ch);
@@ -671,9 +726,9 @@ export class Engine {
       if (!c?.retour) continue;
       const t0 = +rt.t0 || 0;
       if (isTimerClip(c)) { if (!timer || t0 >= timer.t0) timer = { id, t0, pausedAt: +(this.live.layers?.[layer.id]?.pausedAt) || 0 }; }
-      else if (!main || t0 >= main.t0) main = { id, t0 };
+      else if (!main || t0 >= main.t0) main = { id, t0, sid: rt.cur.sid };
     }
-    return { main: main?.id || null, timer: timer || null };
+    return { main: main?.id || null, mainSid: main?.sid || null, timer: timer || null };
   }
   /** Affiche de repos d'un écran retour : un fichier de la médiathèque, joué par une source à part (il n'est pas dans la grille). */
   retourIdle(o, now) {
@@ -697,8 +752,8 @@ export class Engine {
     const gl = this.gl, { show, live } = this, now = Date.now();
     if (live.test) return this.present('comp', w, h, { fit: true });         // mire : comme les autres sorties
     const env = { beat: (now - (live.beat0 || 0)) / 60000 * (show.bpm || 120), audio: this.audio };
-    const ready = (id, clipObj) => {
-      const e = clipObj ? clipObj.e : this.source(id, now);
+    const ready = (id, clipObj, clip) => {
+      const e = clipObj ? clipObj.e : this.source(id, now, clip);
       if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; e.src.update(now, env, w, h); }
       return e?.src.ready && e.src.w ? e : null;
     };
@@ -727,7 +782,7 @@ export class Engine {
       this.drawSource(e, plain(c), 1, NO_FX, env, null);
     };
     const pick = this.retourPick(o);
-    let main = pick.main && ready(pick.main), mainClip = main && show.clips[pick.main];
+    let main = pick.main && ready(pick.mainSid || pick.main, null, show.clips[pick.main]), mainClip = main && show.clips[pick.main];
     let fill = mainClip && (mainClip.fit === 'stretch' || mainClip.fit === 'cover') ? mainClip.fit : 'contain';
     if (!main) { const idle = this.retourIdle(o, now); if (idle && ready(null, idle)) { main = idle.e; mainClip = idle.clip; fill = o.idleFit || 'stretch'; } }   // affiche de repos : son propre remplissage
     if (main) fitIn(main, mainClip, 0, 0, w, h, fill);
@@ -757,7 +812,7 @@ export class Engine {
 
   /** Clip en cours sur un calque + progression de la vidéo (pour l'affichage de la régie). */
   progress(layerId) {
-    const rt = this.rt[layerId], e = rt?.cur && this.sources.get(rt.cur.clipId);
+    const rt = this.rt[layerId], e = rt?.cur && this.sources.get(rt.cur.sid || rt.cur.clipId);
     return e?.src.progress ? e.src.progress() : null;
   }
 }

@@ -1,5 +1,5 @@
 {
-  "_note": "Taille maximale de l application empaquetée, en Mo (dossier dist/mac-arm64 ou dist/win-unpacked). Mesuré le 2026-11-15 : Mac 262 Mo, Windows 361 Mo (premier run GitHub). Relever seulement dans une PR qui explique pourquoi.",
-  "mac": 290,
-  "win": 395
+  "_note": "Taille maximale de l application empaquetée, en Mo (dossier dist/mac-arm64 ou dist/win-unpacked). Mesuré le 2026-11-15 : Mac 262 Mo, Windows 361 Mo (premier run GitHub). Relevé le 2026-12-04 (bêta 22) : le convertisseur vidéo ffmpeg (vidéos allégées) est livré dans l application, environ 40 Mo sur Mac et 80 Mo sur Windows ; Mac mesuré à 305 Mo. Relever seulement dans une PR qui explique pourquoi.",
+  "mac": 330,
+  "win": 480
 }

@@ -12,6 +12,8 @@ import { execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
+import { createRequire } from 'node:module';
+import { createOptimiser } from './optimise.js';
 
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -124,6 +126,7 @@ function presName(raw) {
  *   dataDir  — show, sauvegardes, documents, PowerPoint                            : root/data
  *   mediaDir — médiathèque                                                        : root/media
  *   toolsDir — scripts de conversion (osascript)                                  : root/tools
+ *   ffmpeg   — convertisseur vidéo (copies allégées) : sinon REGIE_LED_FFMPEG, sinon ffmpeg-static (développement)
  *   port     — 0 = port libre choisi par le système                               : 4400
  */
 export function startServer(opts = {}) {
@@ -195,6 +198,15 @@ export function startServer(opts = {}) {
     idx.media[name] = { ...(e || {}), size: st.size, mtime: Math.round(st.mtimeMs), hash, lastUsed: e?.lastUsed || Date.now() };
     saveIdx(); return hash;
   }
+  /* ---------- vidéos allégées (optimise.js) : copie H.264 à la taille du mur, l'original n'est jamais touché ---------- */
+  let FFMPEG = opts.ffmpeg || process.env.REGIE_LED_FFMPEG || null;
+  if (!FFMPEG) { try { FFMPEG = createRequire(import.meta.url)('ffmpeg-static'); } catch { FFMPEG = null; } }
+  const opt = createOptimiser({ ffmpeg: FFMPEG, mediaDir: MEDIA, store: idx, save: saveIdx,
+    log: (lvl, msg) => (lvl === 'warn' ? console.warn(msg) : console.log(msg)) });
+  opt.setHasher(mediaHash);
+  setTimeout(() => opt.tidy().catch(() => {}), 3000);
+  const isVideo = name => VIDEO.has(path.extname(name).toLowerCase());
+
   /** Un fichier au contenu identique (même taille puis même empreinte) est-il déjà dans media/ ? */
   async function findSame(size, hash) {
     for (const name of await fsp.readdir(MEDIA)) {
@@ -275,7 +287,7 @@ export function startServer(opts = {}) {
       try {
         if (opts.trash) await opts.trash(f.file);
         else { const bin = path.join(DATA, 'corbeille'); await fsp.mkdir(bin, { recursive: true }); await fsp.rename(f.file, path.join(bin, Date.now() + '-' + path.basename(f.file))); }
-        if (f.kind === 'media') delete idx.media[f.name]; else if (f.kind === 'doc') delete idx.docs[f.id]; else delete idx.ppt[f.name];
+        if (f.kind === 'media') { delete idx.media[f.name]; opt.forget(f.name); } else if (f.kind === 'doc') delete idx.docs[f.id]; else delete idx.ppt[f.name];
         done.push(f);
       } catch { /* fichier ouvert ailleurs : on le laisse */ }
     }
@@ -555,6 +567,7 @@ export function startServer(opts = {}) {
             await fsp.rename(tmp, path.join(MEDIA, final));
             const st = await fsp.stat(path.join(MEDIA, final));
             idx.media[final] = { size, mtime: Math.round(st.mtimeMs), hash, lastUsed: Date.now() }; delete idx.alias[final]; saveIdx();
+            if (isVideo(final)) opt.add(final);                         // vidéo lourde (4K, H.265…) : copie allégée en arrière-plan
           } catch (e) { req.resume(); await fsp.rm(tmp, { force: true }).catch(() => {}); return send(res, 500, { error: fsMessage(e, MEDIA) }); }
           return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final) });
         }
@@ -562,7 +575,22 @@ export function startServer(opts = {}) {
           const name = safeName(url.searchParams.get('name'));
           if (!name) return send(res, 400, { error: 'Nom invalide' });
           await fsp.rm(path.join(MEDIA, name), { force: true });
+          opt.forget(name);
           return send(res, 200, { ok: true });
+        }
+      }
+
+      if (p === '/api/optimise') {                                  // vidéos allégées : état, taille du mur, pause pendant le show, ajout à la main
+        if (req.method === 'GET') {
+          if (url.searchParams.has('scan')) opt.scan((await listMedia()).filter(m => m.type === 'video').map(m => m.name)).catch(() => {});
+          return send(res, 200, opt.status());
+        }
+        if (req.method === 'POST') {
+          let b; try { b = JSON.parse((await readBody(req, 100000)).toString('utf8') || '{}'); } catch { return send(res, 400, { error: 'Requête invalide' }); }
+          if (b.comp) opt.setComp(b.comp);
+          if (typeof b.pause === 'boolean') opt.pause(b.pause);
+          for (const n of Array.isArray(b.add) ? b.add : []) { const name = safeName(n); if (name && isVideo(name) && fs.existsSync(path.join(MEDIA, name))) opt.add(name); }
+          return send(res, 200, opt.status());
         }
       }
 
@@ -575,6 +603,7 @@ export function startServer(opts = {}) {
           if (!name || !fs.existsSync(path.join(MEDIA, name))) return send(res, 404, { error: 'Fichier introuvable' });
           const ext = path.extname(name), final = await uniqueName(to.toLowerCase().endsWith(ext.toLowerCase()) ? to : to + ext);
           await fsp.rename(path.join(MEDIA, name), path.join(MEDIA, final));
+          opt.rename(name, final);
           return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final) });
         }
         if (kind === 'ppt') {
@@ -721,6 +750,10 @@ export function startServer(opts = {}) {
         if (!docId(id) || !/^\d{3,4}\.jpg$/.test(page || '')) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
         return serveFile(req, res, path.join(DOCD, id, page), true);
       }
+      if (p.startsWith('/media-opt/')) {                             // copie allégée d'une vidéo (seulement une copie connue)
+        const f = opt.fileFor(p.slice(11));
+        return f ? serveFile(req, res, f, true) : send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
+      }
       if (p.startsWith('/media/')) {
         const name = safeName(p.slice(7));
         if (!name) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
@@ -741,7 +774,7 @@ export function startServer(opts = {}) {
     server.once('error', reject);
     server.listen(opts.port ?? 4400, opts.host || '127.0.0.1', () => {
       const port = server.address().port, url = 'http://localhost:' + port;
-      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, close: () => new Promise(r => server.close(r)) });
+      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, optimiser: opt, close: () => { opt.stop(); return new Promise(r => server.close(r)); } });
     });
   });
 }
