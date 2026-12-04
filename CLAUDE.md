@@ -126,3 +126,8 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   « id de source » (`rt.cur.sid`) et une vidéo aux mêmes réglages lancée au même instant est partagée (`launch`, `shareKey`).
   Règle : tout code qui cherche la source d'un calque passe par `rt.cur.sid`, jamais `sources.get(clipId)`. Au passage, les
   « saccades » étaient mesurées avec `performance.now()` dans la boucle (fausses alertes à 60 i/s) : utiliser l'heure du rAF.
+- **2026-12-04 — Convertisseur livré dans l'app (bêta 22).** ffmpeg-static ne contient que le binaire de la machine qui
+  construit : l'app Mac Intel construite sur Apple Silicon aurait eu un ffmpeg arm64. Règle : `electron/beforePack.cjs` prépare
+  le binaire de la cible, `afterPack.cjs` vérifie son architecture (`lipo`) ; rien ne se convertit tant qu'une sortie est
+  ouverte, l'original n'est jamais touché. En e2e, envoyer l'état à la sortie par `BroadcastChannel` depuis la régie plutôt que
+  de simuler un double-clic (les outils de test cliquent parfois à côté ; le double-clic de la médiathèque marche bien).

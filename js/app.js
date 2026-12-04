@@ -33,6 +33,10 @@ const TYPE_NAME = { video: 'Vidéo', image: 'Image', slideshow: 'Diaporama', cam
 let libSel = new Set(), libLast = null, libDragKeys = null;   // libDragKeys : fichiers en cours de glisser dans la médiathèque (réordonnancement)
 let docList = [];                         // documents à pages (PDF, Word, Excel…) gardés par la régie
 let pres = [];                            // PowerPoint « en direct » gardés par la régie (affichés en tête de médiathèque)
+/* Vidéos allégées (serveur : optimise.js) : optState = état du serveur ; optMap = adresse d'origine → copie, seulement les copies
+ * assez grandes pour le mur actuel. Envoyée à la sortie avec le show ; les aperçus de la régie s'en servent aussi. */
+let optState = { available: false, files: {}, heavy: [], paused: false }, optMap = {};
+const optUrl = src => optMap[src] || null;
 let mediaAll = [], presAll = [], docAll = [];   // tout ce que le serveur a (media, pres, docList = la partie visible dans ce show, voir filterFiles)
 
 /* ---------- utilitaires ---------- */
@@ -65,10 +69,10 @@ function commit(save = true) {
 }
 function push() {
   pushQueued = false;
-  bc.postMessage({ t: 'state', show, live });
+  bc.postMessage({ t: 'state', show, live, opt: optMap });
   clearTimeout(lsT);
   lsT = setTimeout(() => {
-    try { localStorage.setItem('regieLed.state', JSON.stringify({ show, live })); } catch { /* stockage plein : sans gravité */ }
+    try { localStorage.setItem('regieLed.state', JSON.stringify({ show, live, opt: optMap })); } catch { /* stockage plein : sans gravité */ }
   }, 300);
 }
 /** Show pas chargé depuis le serveur (lecture impossible) et aucune copie locale : on n'enregistre RIEN, pour ne jamais écraser le
@@ -186,7 +190,7 @@ function setPrep(on) {
   if (on) {
     if (!engPrep) {
       try {
-        engPrep = new Engine({ role: 'preview', maxW: 640 });
+        engPrep = new Engine({ role: 'preview', maxW: 640 }); engPrep.videoUrl = optUrl;
         engPrep.staging = true;                                                                  // écran Préparation : une vidéo « en attente » reste figée sur son point de départ…
         engPrep.isLive = id => Object.values(live.layers).some(L => L.clipId === id);            // …sauf si elle est déjà à la sortie (alors elle joue en même temps)
       } catch (e) { toast(e.message, 'err'); }
@@ -1253,7 +1257,7 @@ function renderLib() {
   const item = m => `<div class="lib-item${libSel.has(m.name) ? ' sel' : ''}" draggable="true" data-media="${esc(m.name)}" title="Glisse-moi sur une case de la grille (ou double-clic). Coche pour sélectionner plusieurs fichiers.">
       <input type="checkbox" class="lib-ck" data-ck="${esc(m.name)}"${libSel.has(m.name) ? ' checked' : ''} title="Sélectionner">
       <div class="lib-th">${thumbMedia(m)}</div>
-      <div class="lib-meta"><b>${esc(m.name)}</b><small>${m.type === 'video' ? 'Vidéo' : 'Image'} · ${fmtSize(m.size)}</small></div>
+      <div class="lib-meta"><b>${esc(m.name)}</b><small>${m.type === 'video' ? 'Vidéo' : 'Image'} · ${fmtSize(m.size)}${m.type === 'video' ? `<span class="opt-b" data-optb="${esc(m.name)}">${optBadge(m.name)}</span>` : ''}</small></div>
       <button class="x" data-ren="${esc(m.name)}" title="Renommer ce fichier">✎</button><button class="x" data-del="${esc(m.name)}" title="${perShowFiles() ? 'Retirer ce fichier du show' : 'Supprimer ce fichier'}">✕</button></div>`;
   const poolItem = c => `<div class="lib-item${sel?.kind === 'clip' && sel.id === c.id ? ' sel' : ''}" draggable="true" data-pool="${c.id}" title="Glisse-moi sur une case ou une forme (ou double-clic) ; un clic ouvre ses réglages à droite">
       <div class="lib-th pool">${thumb(c)}</div>
@@ -1282,7 +1286,7 @@ function renderLib() {
       </div></div></div>
     <div id="lib-selbar"></div>
     <div class="lib-list">${poolSec}${cams}<div class="lib-sec"><span>Fichiers</span></div>${media.length || pres.length || docList.length ? libSorted().map(x => (x.p ? presItem(x.p) : x.d ? docItem(x.d) : item(x.m))).join('') : `<p class="empty">${perShowFiles() ? 'La médiathèque de ce show est vide.' : 'Aucun média pour l\'instant.'}<br>Clique sur « Importer » ou glisse ici tes vidéos (mp4, mov, webm), tes images, ou un PowerPoint, Word, Excel ou PDF.${perShowFiles() && mediaAll.length + presAll.length + docAll.length ? '<br>« Importer → Fichiers déjà importés… » reprend un fichier déjà sur cet ordinateur.' : ''}</p>`}</div>
-    <div class="lib-foot"><button class="btn sm" data-act="open-folder">Ouvrir le dossier</button><button class="btn sm" data-act="sel-all" title="Tout sélectionner">☑ Tout</button><button class="btn sm" data-act="refresh" title="Relire le dossier">↻</button></div>`;
+    <div class="lib-foot"><span id="opt-foot">${optFoot()}</span><button class="btn sm" data-act="open-folder">Ouvrir le dossier</button><button class="btn sm" data-act="sel-all" title="Tout sélectionner">☑ Tout</button><button class="btn sm" data-act="refresh" title="Relire le dossier">↻</button></div>`;
   refreshLibSel(); attachLiveThumbs();
 }
 /** Met à jour la sélection dans la liste (cases, surlignage, barre d'actions) sans tout redessiner. */
@@ -1349,6 +1353,74 @@ async function deleteMedia(names) {
   for (const m of list) libSel.delete(m.name);
   await loadMedia(); renderLib();
   toast(ko ? `${ko} fichier(s) n'ont pas pu être supprimés.` : (list.length > 1 ? list.length + ' fichiers supprimés' : 'Fichier supprimé'), ko ? 'err' : '');
+}
+/* ---------- vidéos allégées : état du serveur, badges de la médiathèque, choix des vidéos lourdes ---------- */
+/** Petit texte après la taille d'une vidéo : allégée, en cours, en attente, lourde, ou rien. */
+function optBadge(name) {
+  const f = optState.files?.[name];
+  if (f?.job === 'conversion') return ` · <b class="opt on" title="Copie à la taille du mur en cours de fabrication ; l'original est utilisé en attendant">⏳ allègement ${f.pct || 0} %</b>`;
+  if (f?.job === 'attente' || f?.job === 'examen') return ` · <b class="opt on" title="${optState.paused ? 'Une sortie est ouverte : rien n\'est converti pendant le show' : 'En file d\'attente'}">⏳ ${optState.paused ? 'allègement après le show' : 'allègement en attente'}</b>`;
+  if (f?.job === 'erreur') return ` · <b class="opt bad" title="${esc(f.error || '')} — l'original est utilisé, rien n'est perdu">⚠ non allégée</b>`;
+  if (f?.url) return M.optCopyFits(f, show.comp) ? ` · <b class="opt ok" title="Lue en copie ${f.w}×${f.h} H.264, à la taille du mur (original ${f.ow}×${f.oh} gardé tel quel)">⚡ allégée ${Math.min(f.w, f.h)}p</b>` : ` · <b class="opt" title="La copie ${f.w}×${f.h} est trop petite pour ce mur : l'original est utilisé, une copie plus grande est en préparation">original</b>`;
+  const h = optState.heavy?.find(x => x.name === name);
+  if (h) return ` · <b class="opt warn" title="${h.w}×${h.h} ${esc(h.codec || '')} : plus lourde à lire que nécessaire pour ton mur. « Alléger » en bas de la médiathèque">lourde ${optWhy(h)}</b>`;
+  return '';
+}
+const OPT_CODEC = { hevc: 'H.265', h265: 'H.265', prores: 'ProRes', vp9: 'VP9', vp8: 'VP8', av1: 'AV1', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2', mjpeg: 'MJPEG' };
+/** Pourquoi une vidéo est lourde, en deux mots : sa taille (4K…) et/ou son format. */
+const optWhy = h => [Math.min(h.w, h.h) >= 2000 ? '4K' : Math.min(h.w, h.h) > 1200 ? h.w + '×' + h.h : '', h.codec && h.codec !== 'h264' ? OPT_CODEC[h.codec] || h.codec.toUpperCase() : ''].filter(Boolean).join(' ') || h.w + '×' + h.h;
+const optHeavyHere = () => (optState.heavy || []).filter(h => media.some(m => m.name === h.name));
+function optFoot() {
+  const n = optHeavyHere().length;
+  return n ? `<button class="btn sm" data-act="opt-pick" title="Fabrique des copies à la taille du mur : les originaux sont gardés">⚡ Alléger ${n} vidéo${n > 1 ? 's' : ''} lourde${n > 1 ? 's' : ''}…</button>` : '';
+}
+function optRender() {
+  for (const el of $$('#lib [data-optb]')) { const h = optBadge(el.dataset.optb); if (el.innerHTML !== h) el.innerHTML = h; }
+  const foot = $('#opt-foot'); if (foot) { const h = optFoot(); if (foot.innerHTML !== h) foot.innerHTML = h; }
+}
+/** Liste des copies utilisables pour le mur actuel ; renvoyée à la sortie si elle change. */
+function optRebuild() {
+  const m = {};
+  for (const [name, f] of Object.entries(optState.files || {})) if (f.url && M.optCopyFits(f, show.comp)) m['/media/' + encodeURIComponent(name)] = f.url;
+  if (JSON.stringify(m) !== JSON.stringify(optMap)) { optMap = m; push(); }
+}
+let optSent = { comp: '', pause: null }, optScanAt = 0, optDone = new Set();
+/** Toutes les 2 s : taille du mur et « show en cours » (une sortie ouverte = pause des conversions) au serveur, état en retour. */
+async function optSync() {
+  if (!show) return;
+  const comp = show.comp.w + 'x' + show.comp.h, pause = show.outputs.some(o => outIsOpen(o.id)), body = {};
+  if (comp !== optSent.comp) body.comp = { w: show.comp.w, h: show.comp.h };
+  if (pause !== optSent.pause) body.pause = pause;
+  const scan = Date.now() - optScanAt > 60000 && !pause;
+  try {
+    const r = Object.keys(body).length ? await fetch('/api/optimise', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      : await fetch('/api/optimise' + (scan ? '?scan=1' : ''));
+    if (!r.ok) return;
+    if (scan && !Object.keys(body).length) optScanAt = Date.now();
+    optSent = { comp, pause };
+    const prev = optState; optState = await r.json();
+    for (const [name, f] of Object.entries(optState.files || {})) {
+      if (f.url && !f.job && prev.files?.[name]?.job && !optDone.has(name)) { optDone.add(name); toast(`⚡ « ${name} » allégée : ${f.w}×${f.h} (l'original est gardé). Elle sera utilisée au prochain lancement du clip.`); }
+    }
+    optRebuild(); optRender();
+  } catch { /* serveur occupé : on réessaie au prochain tour */ }
+}
+/** « Alléger les vidéos lourdes… » : rien de coché au départ ; les originaux ne sont jamais modifiés. */
+function openOptPick() {
+  const rows = optHeavyHere();
+  const d = openBox(`<h3>Alléger des vidéos</h3><p>Ces vidéos sont bien plus grandes que ton mur (${show.comp.w}×${show.comp.h}) ou dans un format lourd à lire. La régie fabrique pour chacune une copie à la taille utile (au moins 1080p) et s'en sert à la place : ${optState.paused ? '<b>une sortie est ouverte, la fabrication commencera quand tu la fermeras</b> (rien ne tourne pendant le show)' : 'la fabrication se fait en arrière-plan et s\'arrête dès qu\'une sortie s\'ouvre'}. <b>Les originaux restent tels quels.</b></p>
+    <div class="pick-list">${rows.map((r, i) => `<label class="pick"><input type="checkbox" value="${i}"><b>${esc(r.name)}</b><small>${r.w}×${r.h} · ${esc(optWhy(r))}</small></label>`).join('')}</div>
+    <div class="row"><button class="btn gold" data-ok="1">⚡ Alléger</button><button class="btn" data-cancel="1">Fermer</button></div>`, 'pick');
+  d.addEventListener('click', async e => {
+    if (e.target.closest('[data-cancel]')) return d.remove();
+    if (!e.target.closest('[data-ok]')) return;
+    const picked = $$('input:checked', d).map(i => rows[+i.value]?.name).filter(Boolean);
+    if (!picked.length) return toast('Coche d\'abord une ou plusieurs vidéos.', 'err');
+    d.remove();
+    await fetch('/api/optimise', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ add: picked }) }).catch(() => {});
+    toast(picked.length > 1 ? picked.length + ' vidéos en cours d\'allègement' : 'Vidéo en cours d\'allègement');
+    optSync();
+  });
 }
 /** « Fichiers déjà importés… » : tout ce que le dossier contient et qui n'est pas dans ce show — à reprendre, ou à supprimer définitivement du disque. */
 async function openExistingFiles() {
@@ -1435,6 +1507,7 @@ function bindLib() {
       if (perShowFiles()) { removeFiles(['cam:' + delCam]); renderLib(); return toast('Source retirée de ce show. « Importer → Fichiers déjà importés… » pour la reprendre.'); }
       const k = camKnown.find(x => x.deviceId === delCam); if (k) { k.hidden = true; k.used = false; saveCams(); } renderLib(); return toast('Source masquée. Elle reviendra si tu l\'utilises depuis « Capturer une source » (bouton « En direct »).');
     }
+    if (act === 'opt-pick') return openOptPick();
     if (act === 'open-folder') { await fetch('/api/open-media', { method: 'POST' }).catch(() => {}); toast(perShowFiles() ? 'Dépose tes fichiers dans ce dossier, puis « Importer → Fichiers déjà importés… » pour les ajouter à ce show.' : 'Dépose tes fichiers dans ce dossier puis clique sur ↻'); }
     if (act === 'capture') return openCaptureModal();
     if (act === 'pick-existing') return openExistingFiles();
@@ -4081,7 +4154,7 @@ function loop(t) {
     if (tab === 'regie') {
       const o = monOut !== 'main' && M.outputById(show, monOut);
       if (o && o.id !== 'main') {                              // aperçu d'une sortie secondaire : son propre moteur, avec ses calques masqués
-        if (!engOut2) { try { engOut2 = new Engine({ role: 'preview', maxW: 640 }); } catch { engOut2 = null; } }
+        if (!engOut2) { try { engOut2 = new Engine({ role: 'preview', maxW: 640 }); engOut2.videoUrl = optUrl; } catch { engOut2 = null; } }
         if (engOut2) {
           engOut2.hideLayers = o.mode === 'retour' ? null : new Set(o.hidden); engOut2.audio = eng.audio; engOut2.setState(show, live); engOut2.frame();
           const zone = o.mode === 'zone' && show.slices.find(z => z.id === o.zoneId);
@@ -4171,6 +4244,7 @@ async function boot() {
   };
   try {
     eng = new Engine({ role: 'preview', maxW: 960 });
+    eng.videoUrl = optUrl;
     eng.audio = 0.5;
     eng.onEnded = clipId => { if (live.cue >= 0 && Object.values(live.layers).some(L => L.clipId === clipId)) nextCue(); };
   } catch (e) { toast(e.message, 'err'); }
@@ -4185,6 +4259,7 @@ async function boot() {
   window.regieDesktop?.onUpdate?.(m => toast(m.text));                 // application de bureau : mise à jour disponible ou prête
   fetch('/api/version').then(r => r.json()).then(j => { appVersion = j.v || 0; }).catch(() => {});
   jrStart();
+  optSync(); setInterval(optSync, 2000);
   setInterval(() => {                       // dépannage : état de la régie, lisible sur le serveur local (/api/diag)
     const streams = Object.fromEntries(Object.entries(window.__ledStreams).map(([id, s]) => { const t = s.getVideoTracks()[0]; return [id, { active: s.active, label: t?.label, state: t?.readyState, muted: t?.muted, size: t ? t.getSettings().width + 'x' + t.getSettings().height : '' }]; }));
     fetch('/api/diag?who=regie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({

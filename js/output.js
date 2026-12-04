@@ -42,6 +42,7 @@ navigator.mediaDevices?.addEventListener?.('devicechange', checkSink);
 const apply = s => {
   if (!s?.show || !s.live) return;
   state = s; eng.setState(s.show, s.live);
+  eng.videoUrl = src => state?.opt?.[src] || null;          // copies allégées choisies par la régie (même liste partout)
   if (eng.sinkId !== (s.show.audioOut || '')) { eng.sinkId = s.show.audioOut || ''; eng.sinkOk = true; checkSink(); }
   const o = me(); eng.hideLayers = new Set(o?.hidden || []); eng.silent = !isMain;
   if (o && !isMain) document.title = 'Régie LED — ' + o.name;

@@ -227,6 +227,12 @@ body.resizing { cursor: col-resize; user-select: none; }
 .lib-meta { min-width: 0; flex: 1; }
 .lib-meta b { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .lib-meta small { display: block; color: var(--mut); font-size: 10.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lib-meta .opt { font-weight: 600; }
+.lib-meta .opt.ok { color: #7ddc8a; }
+.lib-meta .opt.on { color: #8cc8ff; }
+.lib-meta .opt.warn { color: #f0b84a; }
+.lib-meta .opt.bad { color: #ff8a7a; }
+#opt-foot:empty { display: none; }
 .lib-meta b, .lib-meta small { padding-right: 2px; }
 /* ✎ et ✕ : tout petits, empilés à droite, visibles au survol (le texte garde toute la largeur) */
 .x { background: none; border: 0; color: var(--mut); cursor: pointer; padding: 0; width: 16px; height: 16px; line-height: 16px; font-size: 10px; border-radius: 4px; opacity: 0; flex: none; text-align: center; }

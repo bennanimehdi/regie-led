@@ -76,7 +76,11 @@ class VideoSource extends Base {
   constructor(eng, clip) {
     super(eng, clip);
     const v = this.v = document.createElement('video');
-    v.playsInline = true; v.preload = 'auto'; v.muted = true; v.src = clip.src;
+    // Copie allégée (même vidéo à la taille du mur, en H.264) si le serveur en a fait une : choisie à la création de la source
+    // seulement, jamais en pleine lecture. L'original reste la référence (clip.src).
+    const lite = eng.videoUrl?.(clip.src);
+    v.playsInline = true; v.preload = 'auto'; v.muted = true; v.src = lite || clip.src;
+    if (lite) this.note('lue en copie allégée', decodeURIComponent(lite.split('/').pop()));
     v.addEventListener('ended', () => {
       if (this.clip.end === 'next') { if (!this.endedSent) { this.endedSent = true; eng.onEnded?.(this.clip.id); } }
       else if (this.loops()) { v.currentTime = this.seg().a; this.play(); }        // boucle avec un point de début : on repart de là
