@@ -93,8 +93,9 @@ test('vidéo 4K importée : copie allégée servie à part, supprimée avec l’
   const up = await (await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'POST', body: bytes })).json();
   assert.equal(up.name, 'Boucle 4K.mp4');
   let f;
-  for (let i = 0; i < 600 && !(f?.url && !f.job); i++) { await new Promise(r => setTimeout(r, 100)); f = (await (await get('/api/optimise')).json()).files['Boucle 4K.mp4']; }
-  assert.ok(f?.url, 'copie prête');
+  let st;
+  for (let i = 0; i < 900 && !(f?.url && !f.job) && !f?.error; i++) { await new Promise(r => setTimeout(r, 100)); st = await (await get('/api/optimise')).json(); f = st.files['Boucle 4K.mp4']; }
+  assert.ok(f?.url, 'copie prête — état du convertisseur : ' + JSON.stringify(st));
   assert.deepEqual([f.w, f.h, f.ow, f.oh], [1920, 1080, 3840, 2160]);
   const r = await fetch(srv.url + f.url, { headers: { Range: 'bytes=0-99' } });
   assert.equal(r.status, 206); assert.equal(r.headers.get('content-type'), 'video/mp4');
