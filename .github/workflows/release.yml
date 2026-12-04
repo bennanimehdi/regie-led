@@ -7,11 +7,22 @@
 #   3. contrôle avant publication : 12 fichiers, et latest*.yml annoncent bien la version du tag ;
 #   4. la release est publiée (pré-version si le tag contient « beta », « alpha » ou « rc ») ;
 #   5. contrôle après publication : chaque fichier est téléchargeable par les utilisateurs.
+#
+# Quand GitHub n'a pas de Mac disponible (« macOS arm64 runners … longer queue times »), on peut publier en deux fois,
+# à la main, sur le tag (déjà dans main, version = package.json) :
+#   gh workflow run release.yml --ref vX.Y.Z-beta.N -f systemes=windows   → Windows seul (3 fichiers), publié tout de suite ;
+#   gh workflow run release.yml --ref vX.Y.Z-beta.N -f systemes=mac       → plus tard : ajoute les 9 fichiers Mac (12 en tout).
 name: Publier une version
 
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      systemes:
+        description: "windows = Windows seul tout de suite ; mac = ajouter le Mac à une release déjà publiée"
+        type: choice
+        options: [windows, mac]
 
 permissions:
   contents: write
@@ -38,6 +49,8 @@ jobs:
   gates:
     name: Quality gates
     uses: ./.github/workflows/quality-gates.yml
+    with:
+      sans_mac: ${{ inputs.systemes == 'windows' }}
     permissions:
       contents: read
       security-events: write
@@ -64,7 +77,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: ${{ fromJSON(inputs.systemes == 'windows' && '["windows-latest"]' || inputs.systemes == 'mac' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -75,11 +88,21 @@ jobs:
       - run: npm ci
       - run: npm test
       - name: Construire et envoyer dans la release
+        if: inputs.systemes != 'mac'
         env:
           GH_TOKEN: ${{ github.token }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
           EP_GH_IGNORE_TIME: 'true'
         run: npx electron-builder --publish always
+      # Mac ajouté après coup : la release est déjà publiée (electron-builder n'y envoie plus rien), on envoie avec gh.
+      - name: Construire le Mac et l'ajouter à la release déjà publiée
+        if: inputs.systemes == 'mac'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npx electron-builder --mac --publish never
+          gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber dist/*.dmg dist/*.zip dist/*.blockmap dist/latest-mac.yml
       # Version stable : une application non signée est refusée (Gatekeeper sur Mac, SmartScreen sous Windows).
       # Les bêtas restent autorisées sans signature (décision du 2026-11-11 : signature à la fin du développement).
       - name: G5 · Signature obligatoire (version stable, Mac)
@@ -103,16 +126,18 @@ jobs:
     needs: construire
     runs-on: ubuntu-latest
     steps:
-      - name: 12 fichiers, et les fichiers de mise à jour annoncent la bonne version
+      - name: Tous les fichiers (12, ou 3 pour Windows seul), et les fichiers de mise à jour annoncent la bonne version
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           V="${GITHUB_REF_NAME#v}"
           N="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets | length')"
           gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name'
-          [ "$N" = "12" ] || { echo "::error title=Release incomplète::$N fichiers au lieu de 12."; exit 1; }
+          ATTENDU=12; FICHIERS="maj/latest.yml maj/latest-mac.yml"
+          if [ "${{ inputs.systemes }}" = windows ]; then ATTENDU=3; FICHIERS="maj/latest.yml"; fi   # Windows seul : exe, blockmap, latest.yml
+          [ "$N" = "$ATTENDU" ] || { echo "::error title=Release incomplète::$N fichiers au lieu de $ATTENDU."; exit 1; }
           mkdir -p maj && gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" -p 'latest*.yml' -D maj
-          for f in maj/latest.yml maj/latest-mac.yml; do
+          for f in $FICHIERS; do
             grep -q "^version: $V$" "$f" || { echo "::error title=Mise à jour automatique cassée::$f n'annonce pas la version $V."; cat "$f"; exit 1; }
           done
 

@@ -8,6 +8,10 @@ on:
   push:
     branches: [main]
   workflow_call:          # appelé par « Publier une version » avant toute construction
+    inputs:
+      sans_mac:           # publication Windows seule (GitHub sans Mac disponible) : la gate G4 Mac est sautée
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -95,9 +99,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: macos-latest, label: Mac, pack: --mac --arm64 }
-          - { os: windows-latest, label: Windows, pack: --win --x64 }
+        # Les deux systèmes, sauf publication « Windows seule » (entrée sans_mac).
+        include: ${{ fromJSON(inputs.sans_mac && '[{"os":"windows-latest","label":"Windows","pack":"--win --x64"}]' || '[{"os":"macos-latest","label":"Mac","pack":"--mac --arm64"},{"os":"windows-latest","label":"Windows","pack":"--win --x64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
