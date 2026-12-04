@@ -72,6 +72,23 @@ kbd { display: inline-block; min-width: 22px; text-align: center; padding: 1px 6
   .tempo #mic, .tempo .beat { display: none; }
   .master { display: none; }
 }
+/* La barre se resserre d'elle-même tant qu'elle dépasse (fitTop dans app.js) : sous Windows à 125 %, l'écran d'un PC portable
+   ne fait que 1536 px et les polices sont plus larges qu'au Mac — « Ouvrir la sortie » passait hors de l'écran sur un HP. */
+/* PC trop juste : les vidéos sont figées dans les aperçus (la sortie, elle, joue) ; on le dit sur l'aperçu pour ne pas inquiéter. */
+body.apercus-figes .mon-screen::after { content: "Vidéos figées dans l'aperçu — la sortie joue normalement"; position: absolute; left: 6px; bottom: 6px;
+  background: rgba(0, 0, 0, .72); color: #ffd27a; font-size: 10px; padding: 2px 6px; border-radius: 4px; pointer-events: none; }
+.top.measuring .out-status { min-width: 150px; }
+.top.fit1 .brand { display: none; }
+.top.fit1 #audio-mute .lbl { display: none; }
+.top.fit1 .tabs button { padding: 6px 10px; }
+.top.fit1 { gap: 6px; padding: 0 10px; }
+.top.fit1 .tempo input { width: 52px; }
+.top.fit1 .btn.big { padding: 8px 11px; font-size: 12px; letter-spacing: .02em; }
+.top.fit1 .master input { width: 72px; }
+.top.fit2 .save, .top.fit2 .tempo .unit, .top.fit2 .master span { display: none; }
+.top.fit2 .show-name { max-width: 130px; }
+.top.fit2 .tabs button { padding: 5px 8px; }
+.top.fit3 .logo, .top.fit3 .tempo #mic, .top.fit3 .tempo .beat, .top.fit3 .master { display: none; }
 .out-status::before { content: ""; position: absolute; left: 0; top: 50%; width: 9px; height: 9px; margin-top: -5px; border-radius: 50%; background: #555b69; }
 .out-status.ok { color: var(--txt); } .out-status.ok::before { background: var(--green); box-shadow: 0 0 8px var(--green); }
 .out-status.warn { color: #ffd27a; } .out-status.warn::before { background: var(--gold); }

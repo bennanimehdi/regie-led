@@ -64,6 +64,12 @@ function applyAudio(src, v, clip) {
   }
 }
 
+/** Secondes de vidéo déjà chargées devant la position de lecture. */
+function bufferedAhead(v) {
+  const t = v.currentTime, b = v.buffered;
+  for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.05 && b.end(i) >= t) return (b.end(i) - t).toFixed(1);
+  return '0';
+}
 class VideoSource extends Base {
   constructor(eng, clip) {
     super(eng, clip);
@@ -76,7 +82,9 @@ class VideoSource extends Base {
     v.addEventListener('loadedmetadata', () => { if (this.lateSeek) this.seekLate(); });
     v.addEventListener('error', () => { this.error = true; this.note('erreur de lecture', v.error?.message || v.error?.code || ''); });
     // Enregistreur de diagnostic (fenêtre de sortie seulement) : attentes de données, reprises, bouclages.
-    v.addEventListener('waiting', () => this.note('attend des données', `à ${v.currentTime.toFixed(2)} s`));
+    // Avec la réserve déjà chargée devant la lecture : ~0 s = les données n'arrivent pas assez vite (disque, OneDrive, serveur) ;
+    // plusieurs secondes = le décodeur ou la carte graphique ne suit pas. C'est ce qui distingue les deux pannes.
+    v.addEventListener('waiting', () => this.note('attend des données', `à ${v.currentTime.toFixed(2)} s, réserve ${bufferedAhead(v)} s`));
     v.addEventListener('stalled', () => this.note('téléchargement bloqué', `à ${v.currentTime.toFixed(2)} s`));
     v.addEventListener('seeking', () => { if (this.wasNearEnd) this.note('bouclage', `retour à ${v.currentTime.toFixed(2)} s`); });
     v.addEventListener('timeupdate', () => { const d = v.duration; this.wasNearEnd = isFinite(d) && d > 0 && v.currentTime > d - 0.6; });
@@ -128,6 +136,14 @@ class VideoSource extends Base {
   }
   update() {
     const v = this.v;
+    // Aperçus de la régie sur un PC trop juste (eng.stillVideos) : la vidéo s'arrête sur son image, elle n'est plus décodée ni
+    // téléchargée en double — seule la sortie la joue. HP à puce Intel : chaque vidéo était lue 2 à 3 fois (sortie + aperçus),
+    // et les vidéos de la sortie attendaient leurs données en boucle. Au retour à la normale, elle repart calée sur le mur.
+    // Jamais une vidéo qui enchaîne la suite à sa fin (clip.end = 'next') : c'est sa fin, dans la régie, qui déclenche la suite.
+    if (this.eng.role !== 'output' && this.eng.stillVideos && this.clip.end !== 'next') {
+      if (this.ready && !v.paused) { v.pause(); this.stilled = true; }
+      if (this.ready) return;
+    } else if (this.stilled) { this.stilled = false; this.start(this.t0); }
     if (this.frozen()) {                                                     // figée sur le point de départ (image seule)
       this.wasFrozen = true;
       const a = this.seg().a;
@@ -170,7 +186,12 @@ class VideoSource extends Base {
     }
   }
   /** Position de lecture 0..1 dans la portion lue (pour la barre de progression de la régie). */
-  progress() { const { a, b } = this.seg(); return isFinite(b) && b > a ? Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a))) : 0; }
+  progress() {
+    const { a, b } = this.seg();
+    if (!(isFinite(b) && b > a)) return 0;
+    if (this.stilled) { const len = b - a, el = (Date.now() - this.t0) / 1000 * this.v.playbackRate; return this.loops() ? (el % len) / len : Math.min(1, el / len); }   // figée dans l'aperçu : d'après le temps écoulé
+    return Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a)));
+  }
   dispose() { const v = this.v; v.pause(); v.removeAttribute('src'); v.load(); super.dispose(); }
 }
 
@@ -178,7 +199,21 @@ class ImageSource extends Base {
   constructor(eng, clip) {
     super(eng, clip);
     const img = this.img = new Image();
-    img.onload = () => { this.w = img.naturalWidth || 1; this.h = img.naturalHeight || 1; this.upload(img); this.ready = true; };
+    img.onload = async () => {
+      this.w = img.naturalWidth || 1; this.h = img.naturalHeight || 1;
+      // Très grande image (photo 8000×4000) : réduite avant d'aller à la carte graphique, sans bloquer l'affichage. Telle quelle,
+      // chaque fenêtre en gardait 128 Mo et la sortie d'un PC à puce Intel tombait à 1 image/s. Sortie : 4096 px au plus ;
+      // aperçus de la régie : deux fois leur largeur.
+      const max = this.eng.role === 'output' || !this.eng.maxW ? 4096 : this.eng.maxW * 2, k = Math.min(1, max / Math.max(this.w, this.h));
+      let src = img;
+      if (k < 1 && typeof createImageBitmap === 'function') {
+        try { src = await createImageBitmap(img, { resizeWidth: Math.round(this.w * k), resizeHeight: Math.round(this.h * k), resizeQuality: 'high' }); } catch { src = img; }
+        this.note?.('très grande image réduite', `${this.w}×${this.h} → ${Math.round(this.w * k)}×${Math.round(this.h * k)}`);
+      }
+      if (this.gone) return;
+      this.upload(src); if (src !== img) src.close?.();
+      this.ready = true;
+    };
     img.onerror = () => { this.error = true; };
     img.src = clip.src;
   }
