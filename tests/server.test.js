@@ -87,10 +87,10 @@ test('vidéo 4K importée : copie allégée servie à part, supprimée avec l’
   const { execFileSync } = await import('node:child_process');
   const { createRequire } = await import('node:module');
   const ff = createRequire(import.meta.url)('ffmpeg-static');
-  const src = path.join(tmp, 'essai-4k.mp4');
-  execFileSync(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=3840x2160:rate=30', '-t', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', src]);
+  // Vidéo d'essai 4K fabriquée en mémoire (MP4 fragmenté écrit sur la sortie de ffmpeg).
+  const bytes = execFileSync(ff, ['-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=3840x2160:rate=30', '-t', '1', '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p', '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1'], { maxBuffer: 64 << 20 });
   await fetch(srv.url + '/api/optimise', { method: 'POST', body: JSON.stringify({ comp: { w: 1026, h: 769 } }) });
-  const up = await (await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'POST', body: fs.readFileSync(src) })).json();
+  const up = await (await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'POST', body: bytes })).json();
   assert.equal(up.name, 'Boucle 4K.mp4');
   let f;
   for (let i = 0; i < 600 && !(f?.url && !f.job); i++) { await new Promise(r => setTimeout(r, 100)); f = (await (await get('/api/optimise')).json()).files['Boucle 4K.mp4']; }
