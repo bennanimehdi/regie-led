@@ -119,10 +119,9 @@ test('problème signalé : preuves rangées, réunies dans un zip lisible, noms 
 
   const r = await get('/api/diagnostic?id=actuel'); assert.equal(r.status, 200);
   const input = Buffer.from(await r.arrayBuffer());
-  // Relu par un autre outil que le nôtre, donné directement (sans fichier) : tar sait lire les zip sur Mac et Windows ; Python sur Linux.
+  // Relu par un autre outil que le nôtre (Python, présent sur les trois systèmes de GitHub et sur Mac), sans passer par un fichier.
   const { execFileSync } = await import('node:child_process'), out = path.join(tmp, 'zip'); fs.mkdirSync(out);
-  if (process.platform === 'linux') execFileSync('python3', ['-I', '-c', 'import io, sys, zipfile; zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())).extractall(sys.argv[1])', out], { input });
-  else execFileSync(process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar', ['-xf', '-', '-C', out], { input });
+  execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-I', '-c', 'import io, sys, zipfile; z = zipfile.ZipFile(io.BytesIO(sys.stdin.buffer.read())); assert z.testzip() is None; z.extractall(sys.argv[1])', out], { input });
   assert.equal(fs.readFileSync(path.join(out, 'problemes', '2026-12-16-21-00-00', 'remarque.txt'), 'utf8'), 'Écran figé à gauche');
   assert.equal(fs.readFileSync(path.join(out, 'problemes', '2026-12-16-21-00-00', 'sortie-main-apres.webm')).length, 5000);
   assert.ok(fs.existsSync(path.join(out, 'journaux', 'vieux.jsonl'))); assert.ok(fs.existsSync(path.join(out, 'show.json')));
