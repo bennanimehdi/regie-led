@@ -214,7 +214,12 @@ test('accès rapide : choisir la zone, les autres écrans continuent', async () 
   // Les 3 places remplies tiennent sur une seule ligne, même dans une fenêtre de portable.
   await grid('Plasma or').dragTo(regie.locator('#scenebar .qk[data-quick="1"]')); await grid('Bandes').dragTo(regie.locator('#scenebar .qk[data-quick="2"]'));
   await expect(regie.locator('#scenebar .qk.empty')).toHaveCount(0);
-  const bar = await regie.locator('#scenebar').boundingBox(); expect(bar.height, 'barre des scènes sur une ligne').toBeLessThan(60);
+  for (const [width, height] of [[1280, 720], [1024, 700]]) {                             // portable, puis plus petite fenêtre courante
+    await app.evaluate(({ BrowserWindow }, b) => BrowserWindow.getAllWindows()[0].setBounds({ x: 0, y: 0, ...b }), { width, height }); await regie.waitForTimeout(400);
+    const bar = await regie.locator('#scenebar').boundingBox(), qk = await Promise.all([0, 1, 2].map(i => regie.locator(`#scenebar .qk[data-quick="${i}"]`).boundingBox()));
+    if (bar.width > 640) expect(bar.height, `barre des scènes sur une ligne (${bar.width} px)`).toBeLessThan(60);
+    expect(qk.every(b => b.y === qk[0].y && b.width > 100 && b.x + b.width <= bar.x + bar.width), `3 places côte à côte et lisibles (${JSON.stringify(qk)})`).toBe(true);
+  }
   if (process.env.REGIE_LED_SHOT) await regie.locator('#scenebar').screenshot({ path: process.env.REGIE_LED_SHOT });
   await slot.locator('.qk-z').selectOption({ label: '1 · Gauche' });                      // déplacée pendant qu'elle est à la sortie
   await expect(slot).toHaveClass(onAir); await expect(grid('Boucle G')).not.toHaveClass(onAir);
@@ -265,9 +270,9 @@ test('⚑ Problème : photos d’avant, vidéo d’après, tout dans un seul fic
   await regie.waitForTimeout(4000);
   await regie.keyboard.press('p');
   await expect(regie.locator('#problem')).toHaveClass(/\bon\b/);
-  await expect(regie.locator('#problem')).not.toHaveClass(/\bon\b/, { timeout: 25_000 });
+  await expect(regie.locator('#problem')).not.toHaveClass(/\bon\b/, { timeout: 50_000 });
   const dir = path.join(root, 'Régie LED', 'data', 'problemes'), d = path.join(dir, fs.readdirSync(dir)[0]), files = fs.readdirSync(d);
-  expect(files).toEqual(expect.arrayContaining(['etat.json', 'regie-debut.jpg', 'regie-fin.jpg', 'sortie-main-apres.webm']));
+  expect(files, 'journal : ' + JSON.stringify(await regie.evaluate(() => globalThis.document.querySelector('#toast')?.textContent))).toEqual(expect.arrayContaining(['etat.json', 'regie-debut.jpg', 'regie-fin.jpg', 'sortie-main-apres.webm']));
   const shots = files.filter(f => f.startsWith('sortie-main-avant-')); expect(shots.length).toBeGreaterThan(4);
   expect(fs.statSync(path.join(d, 'sortie-main-apres.webm')).size).toBeGreaterThan(20_000);
   // La dernière photo montre bien l'effet (pas une image noire) : lecture d'un pixel au centre.
@@ -285,6 +290,20 @@ test('⚑ Problème : photos d’avant, vidéo d’après, tout dans un seul fic
   const zip = await regie.evaluate(async () => { const b = new Uint8Array(await (await fetch(globalThis.document.querySelector('[data-act="jr-save"]').href)).arrayBuffer()); return [b.length, b[0], b[1]]; });
   expect(zip[0]).toBeGreaterThan(50_000); expect(zip.slice(1)).toEqual([0x50, 0x4b]);
   expect(outErrors, 'erreurs JavaScript dans la sortie').toEqual([]); expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
+});
+
+test('⚑ Problème : une sortie qui rame (1 à 2 images/s) donne quand même ses photos et sa vidéo', async () => {
+  await expect(regie.locator('#grid')).toBeVisible({ timeout: 20_000 });
+  await regie.evaluate(() => globalThis.localStorage.setItem('regieLed.prep', '0')); await regie.reload();
+  const [out] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.locator('#open-out').click()]);
+  await regie.locator('#grid .cell[data-clip]', { hasText: 'Plasma or' }).click();
+  await regie.waitForTimeout(3000);
+  await out.evaluate(() => { const f = () => { const t = performance.now(); while (performance.now() - t < 600) { /* occupée */ } globalThis.requestAnimationFrame(f); }; f(); });
+  await regie.waitForTimeout(3000);
+  await regie.keyboard.press('p'); await expect(regie.locator('#problem')).toHaveClass(/\bon\b/);
+  await expect(regie.locator('#problem')).not.toHaveClass(/\bon\b/, { timeout: 50_000 });
+  const dir = path.join(root, 'Régie LED', 'data', 'problemes'), files = fs.readdirSync(path.join(dir, fs.readdirSync(dir)[0]));
+  expect(files).toContain('sortie-main-apres.webm'); expect(files.filter(f => f.startsWith('sortie-main-avant-')).length).toBeGreaterThan(2);
 });
 
 test('télécommande : activée dans Réglages, le téléphone prépare, envoie, éteint ; bloqué si la régie part', async () => {
@@ -320,7 +339,7 @@ test('télécommande : activée dans Réglages, le téléphone prépare, envoie,
   // Régie rechargée pendant le show : le téléphone se bloque, puis repart tout seul.
   await regie.evaluate(() => { globalThis.location.href = 'about:blank'; });
   await expect(phone.locator('body')).toHaveClass(/off/, { timeout: 8000 });
-  await regie.goBack();
+  await regie.evaluate(() => { globalThis.history.back(); });
   await expect(phone.locator('body')).not.toHaveClass(/off/, { timeout: 15_000 });
   await clip.click({ delay: 700 }); await expect(cell).toHaveClass(/playing/);
   expect(errors, 'erreurs JavaScript sur le téléphone').toEqual([]); expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);

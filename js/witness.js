@@ -4,6 +4,8 @@
  * qu'APRÈS l'appui, quelques secondes, en petit format. */
 const EVERY = 500, KEEP = 20, PHOTO_W = 480, VIDEO_W = 640, VIDEO_FPS = 15;
 const toBlob = cv => new Promise(r => cv.toBlob(r, 'image/jpeg', 0.8));
+/** Même image, fabriquée tout de suite : toBlob attend que la fenêtre soit tranquille, ce qui n'arrive jamais sur une sortie qui rame. */
+const blobNow = cv => { const b = atob(cv.toDataURL('image/jpeg', 0.8).split(',')[1]), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new Blob([u], { type: 'image/jpeg' }); };
 const pause = ms => new Promise(r => setTimeout(r, ms));
 
 export class Witness {
@@ -23,13 +25,18 @@ export class Witness {
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
     cv.getContext('2d', { alpha: false }).drawImage(src, 0, 0, W, H);
   }
-  /** Photos des 10 dernières secondes : [{ avant: dixièmes de seconde avant l'appui, blob }]. Une à la fois, pour ne pas gêner le mur. */
-  async photos() {
-    if (this.busy) return [];
-    this.busy = true; const t = performance.now(), out = [];
-    try { for (const s of [...this.ring]) { const blob = await toBlob(s.cv); if (blob) out.push({ avant: Math.max(0, Math.round((t - s.t) / 100)), blob }); await pause(30); } }
-    finally { this.busy = false; }
-    return out;
+  /** Photos des 10 dernières secondes, de la plus récente à la plus ancienne : send({ avant: dixièmes de seconde avant l'appui, blob }).
+   *  Une à la fois, pour ne pas gêner le mur. Sortie qui rame (une photo a pris plus de 250 ms) : les autres sont faites d'un coup. */
+  async photos(send) {
+    if (this.busy) return;
+    this.busy = true; const t = performance.now(); let slow = false;
+    try {
+      for (const s of [...this.ring].reverse()) {
+        const t0 = performance.now(), blob = (!slow && await Promise.race([toBlob(s.cv), pause(250)])) || blobNow(s.cv);
+        send({ avant: Math.max(0, Math.round((t - s.t) / 100)), blob });
+        slow ||= performance.now() - t0 > 250; if (!slow) await pause(30);
+      }
+    } finally { this.busy = false; }
   }
   /** Filme la sortie pendant `secs` secondes. null si c'est impossible ici. */
   async film(secs) {

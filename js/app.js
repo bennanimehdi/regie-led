@@ -401,7 +401,7 @@ function quickZoneHtml(c) {
   return `<select class="qk-z" title="Où l'afficher : sur toute l'image (à la place du reste) ou dans une seule zone (les autres écrans continuent)">${zoneOpts([['all', 'Toute l\'image']]).map(([v, t]) => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(t)}</option>`).join('')}</select>`;
 }
 function quickHtml() {
-  return '<b class="sb-t" title="Trois places toujours sous la main, dans toutes les scènes : affiche d\'attente, logo, carton…">Accès rapide</b><div class="qk-row">' + show.quick.map((id, i) => {
+  return '<b class="sb-t qk-title" title="Trois places toujours sous la main, dans toutes les scènes : affiche d\'attente, logo, carton…">Accès rapide</b><div class="qk-row">' + show.quick.map((id, i) => {
     const c = show.clips[id];
     return c ? `<div class="qk${sel?.kind === 'clip' && sel.id === id ? ' sel' : ''}" data-quick="${i}" title="${esc(clipLabel(c))} — ${QUICK_TIP}"><div class="qk-th">${thumb(c)}</div><div class="qk-t"><span class="qk-n">${esc(clipLabel(c))}</span>${quickZoneHtml(c)}</div><button class="qk-b" data-act="quick-edit" title="Régler (cadrage, écran, raccourci clavier…)">✎</button><button class="qk-b" data-act="quick-del" title="Vider cette place">✕</button></div>`
       : `<div class="qk empty" data-quick="${i}" title="Place ${i + 1} : glisse ici une affiche, une vidéo… depuis la médiathèque ou la grille">＋<span class="qk-n">Place ${i + 1}</span></div>`;
@@ -493,7 +493,7 @@ async function quickFromDrop(dt) {
   if (name) { const m = media.find(x => x.name === name); return m ? clipFromMedia(m) : null; }
   if (doc) { const d = docList.find(x => x.id === doc); return d ? docClip(d) : null; }
   if (ppt) return pptClip(ppt);
-  if (cam) return camClip(cam);
+  if (cam) return camDropped(cam);
   if (show.clips[pool]) return cloneClip(show.clips[pool]);
   if (dt.files.length) { const [m] = await uploadFiles(dt.files); return m ? clipFromMedia(m) : null; }
   return null;
@@ -806,6 +806,8 @@ function camClip(id) {
   if (perShowFiles() && !show.files.includes('cam:' + id)) { addFiles(['cam:' + id]); renderLib(); }
   return M.newClip('camera', { deviceId: id, deviceLabel: camLabel(id), name: camLabel(id).slice(0, 40) });
 }
+/** Source glissée : seulement une source que la régie connaît (un glisser venu d'ailleurs ne peut rien écrire dans le show). */
+const camDropped = id => { const k = camKnown.find(x => x.deviceId === id); return k ? camClip(k.deviceId) : null; };
 /** Une carte ou une caméra vient d'être branchée (ou débranchée) : la liste se met à jour toute seule. */
 navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
   const before = camDevices.map(d => d.deviceId).join();
@@ -2029,7 +2031,7 @@ function bindGrid() {
     } else if (e.dataTransfer.getData('application/x-led-ppt')) {
       clip = pptClip(e.dataTransfer.getData('application/x-led-ppt'));      // PowerPoint en direct glissé depuis la médiathèque
     } else if (e.dataTransfer.getData('application/x-led-cam')) {
-      clip = camClip(e.dataTransfer.getData('application/x-led-cam'));      // caméra / carte HDMI glissée depuis la médiathèque
+      clip = camDropped(e.dataTransfer.getData('application/x-led-cam'));      // caméra / carte HDMI glissée depuis la médiathèque
     } else if (show.clips[e.dataTransfer.getData('application/x-led-pool')]) {
       clip = cloneClip(show.clips[e.dataTransfer.getData('application/x-led-pool')]);   // élément créé : une copie va dans la case, l'original reste dans la médiathèque
     } else if (e.dataTransfer.files.length) {
@@ -2997,8 +2999,9 @@ const pbShot = async (id, f) => { try { const b = await Promise.race([window.reg
 async function flagProblem() {
   if (pb) return toast('⚑ Enregistrement du problème déjà en cours…');
   const d = new Date(), id = new Date(d - d.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace(/[T:]/g, '-'), heure = d.toLocaleTimeString('fr-FR');
-  const wait = show.outputs.filter(o => outIsOpen(o.id)).map(o => o.id);
-  pb = { id, wait: new Set(wait), jobs: [], videos: 0, done: null };
+  // Sortie vue depuis moins d'une minute et pas fermée : une sortie presque figée ne donne plus signe de vie chaque seconde, c'est elle qu'il faut filmer.
+  const wait = show.outputs.filter(o => Date.now() - (o.id === 'main' ? outSeen : outInfos[o.id]?.seen || 0) < 60000).map(o => o.id);
+  pb = { id, wait: new Set(wait), jobs: [], videos: 0, heard: false, done: null };
   const finished = new Promise(ok => { pb.done = ok; });
   if (!wait.length) pb.done();
   $('#problem').classList.add('on');
@@ -3009,7 +3012,9 @@ async function flagProblem() {
   try {
     await pbPut(id, 'etat.json', JSON.stringify({ id, heure, journal: jr.id, version: window.regieDesktop?.version || 'navigateur', onglet: tab, preparation: prepOn, antenne: jrLiveSummary(), marge: margin, sante: jrHealthSnapshot(), live, prep: prepOn ? prep.layers : null, message: $('#toast')?.textContent || '' }, null, 1));
     await pbShot(id, 'regie-debut.jpg');
-    await Promise.race([finished, new Promise(res => setTimeout(res, (PB_SECS + 7) * 1000))]);       // une sortie figée ne répondra pas : on garde le reste
+    // Une sortie figée ne répondra pas : on garde le reste. Si elle a commencé à répondre, elle est seulement lente : on lui laisse le temps.
+    const late = secs => new Promise(res => setTimeout(res, secs * 1000));
+    await Promise.race([finished, late(PB_SECS + 7).then(() => (me.heard ? late(20) : null))]);
     await pbShot(id, 'regie-fin.jpg');
     await Promise.all(me.jobs);
   } catch { ok = false; }
@@ -3021,12 +3026,10 @@ async function flagProblem() {
 /** Réponse d'une sortie : photos d'avant, puis vidéo d'après. */
 function pbAnswer(m) {
   if (!pb || m.id !== pb.id) return;
-  const out = String(m.out).replace(/[^\w-]/g, '') || 'sortie';
+  const out = String(m.out).replace(/[^\w-]/g, '') || 'sortie'; pb.heard = true;
   if (m.t === 'probleme-photos') for (const f of m.photos || []) pb.jobs.push(pbPut(pb.id, `sortie-${out}-avant-${String(f.avant).padStart(3, '0')}.jpg`, f.blob));
-  else {
-    if (m.blob) { pb.videos++; pb.jobs.push(pbPut(pb.id, `sortie-${out}-apres.webm`, m.blob)); }
-    pb.wait.delete(m.out); if (!pb.wait.size) pb.done();
-  }
+  else if (m.t === 'probleme-video') { if (m.blob) { pb.videos++; pb.jobs.push(pbPut(pb.id, `sortie-${out}-apres.webm`, m.blob)); } }
+  else { pb.wait.delete(m.out); if (!pb.wait.size) pb.done(); }
 }
 function pbHtml() {
   return `<div class="hp-log"><b>Problèmes signalés</b>${pbList.length ? pbList.slice(0, 5).map(x => `<div class="hp-pb"><span><time>${esc(x.id.slice(8, 10) + '/' + x.id.slice(5, 7))} ${esc(x.heure)}</time> ${x.note ? esc(x.note) : `${x.photos} photo${x.photos > 1 ? 's' : ''}${x.videos ? ', vidéo' : ''}`}</span><button class="btn sm" data-pb-note="${esc(x.id)}" title="Écris ce que tu as vu : c'est ce qui aide le plus">✎ ${x.note ? 'Modifier' : 'Décrire'}</button></div>`).join('') : '<div>Aucun. Si tu vois un problème : touche P, ou ⚑ en haut.</div>'}</div>`;
@@ -4053,7 +4056,7 @@ function bindShapes() {
     const pptName = e.dataTransfer.getData('application/x-led-ppt');
     if (pptName) { const c = pptClip(pptName); dropOnZone(z, c); if (show.clips[c.id]) pptCmd(c, 'open'); return; }
     const camId = e.dataTransfer.getData('application/x-led-cam');
-    if (camId) return dropOnZone(z, camClip(camId));
+    if (camId) { const c = camDropped(camId); return c && dropOnZone(z, c); }
     const poolId = e.dataTransfer.getData('application/x-led-pool');
     if (poolId && show.clips[poolId]) return dropOnZone(z, cloneClip(show.clips[poolId]));
     const name = e.dataTransfer.getData('application/x-led-media'), list = e.dataTransfer.getData('application/x-led-media-list');
@@ -4588,7 +4591,7 @@ async function boot() {
   bc.onmessage = e => {
     const m = e.data;
     if (m.t === 'hello') push();
-    else if (m.t === 'probleme-photos' || m.t === 'probleme-video') pbAnswer(m);
+    else if (m.t === 'probleme-photos' || m.t === 'probleme-video' || m.t === 'probleme-fin') pbAnswer(m);
     else if (m.t === 'levels') { levels = m.l || {}; levelsAt = Date.now(); levelsRun = !!m.run; }
     else if (m.t === 'status' && m.out && m.out !== 'main') { outInfos[m.out] = { ...m, seen: Date.now() }; jrOutEvents(m); }
     else if (m.t === 'bye' && m.out && m.out !== 'main') { delete outInfos[m.out]; }

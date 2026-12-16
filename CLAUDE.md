@@ -156,3 +156,9 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-16 — Serveur fantôme.** Port 4410 pris → `startServer` appelé deux fois : le premier, refusé, gardait ses minuteries et effaçait la
   copie de vidéo en cours (« illisible, absente », seulement quand une autre Régie LED était ouverte). Règle : `startServer` ne programme rien
   et n'écrit rien avant `listen` réussi. Un test « capricieux » a une cause : lire `~/Library/Logs/Régie LED/regie-led.log` avant de relancer.
+- **2026-12-16 — ⚑ muet sur un PC qui rame.** Vert sur le Mac, rouge sur le Windows de GitHub : à 1–2 images/s, `canvas.toBlob` attend un moment
+  calme qui ne vient jamais, et la vidéo attendait derrière les photos : aucune preuve, justement quand il en faut. Règle : essayer tout outil de
+  diagnostic sur une sortie volontairement ralentie (test « une sortie qui rame »). Ne pas relancer un test rouge en CI sans l'avoir reproduit.
+- **2026-12-16 — Alertes CodeQL sur `app.js`.** Ajouter une ligne dans un rendu fait revenir d'anciennes alertes comme nouvelles. Règle : lire le
+  trajet complet (`gh api …/code-scanning/analyses/<id>` en `application/sarif+json`) et valider la donnée à l'entrée (ici la caméra glissée),
+  ne jamais masquer l'alerte ni contourner la protection.

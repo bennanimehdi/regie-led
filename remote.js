@@ -47,7 +47,7 @@ export function createRemote({ root, dataDir, host = '0.0.0.0', port = PORT }) {
   let conf = { on: false, key: '' };
   try { const c = JSON.parse(fs.readFileSync(CONF, 'utf8')); conf = { on: c.on === true, key: /^[A-Z2-9]{8}$/.test(c.key) ? c.key : '' }; } catch { /* jamais activée */ }
   let lan = null, lanPort = 0, error = '', regie = null, state = '', busy = Promise.resolve();
-  const images = { sortie: null, prep: null }, waiting = new Set(); let imgN = 0, looking = 0, showing = false;      // mini écran : dernière image de chaque vue
+  const images = new Map([['sortie', null], ['prep', null]]), waiting = new Set(); let imgN = 0, looking = 0, showing = false;      // mini écran : dernière image de chaque vue
   const phones = new Set(), thumbs = new Map(), bad = new Map();           // thumbs : clip → { v, buf } ; bad : adresse → { n, t }
 
   const save = () => fsp.writeFile(CONF, JSON.stringify(conf), { mode: 0o600 });
@@ -72,7 +72,7 @@ export function createRemote({ root, dataDir, host = '0.0.0.0', port = PORT }) {
   function sendImage(res, v, n) {
     look(true);
     const give = () => {
-      const i = images[v]; if (!i || i.n === n || Date.now() - i.t > 3000) return false;
+      const i = images.get(v); if (!i || i.n === n || Date.now() - i.t > 3000) return false;
       res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'no-store', 'X-N': String(i.n) }); res.end(i.buf); return true;
     };
     if (give()) return;
@@ -178,8 +178,8 @@ export function createRemote({ root, dataDir, host = '0.0.0.0', port = PORT }) {
       pulse = Date.now();
       if (p === '/vivant') return end(res, 200, { ok: true }), true;
       if (p === '/etat') { state = JSON.stringify(JSON.parse((await read(req, 3e6)).toString('utf8'))); all(line()); return end(res, 200, { ok: true }), true; }
-      if (p === '/image' && Object.hasOwn(images, q.get('v'))) {
-        const v = q.get('v'); images[v] = { n: ++imgN, t: Date.now(), buf: await read(req, 300000) };
+      if (p === '/image' && images.has(q.get('v'))) {
+        const v = q.get('v'); images.set(v, { n: ++imgN, t: Date.now(), buf: await read(req, 300000) });
         for (const w of [...waiting]) if (w.v === v) w.try();
         return end(res, 200, { ok: true }), true;
       }

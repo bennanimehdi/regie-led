@@ -61,10 +61,10 @@ bc.onmessage = e => {
 /* Bouton « ⚑ Problème » de la régie : photos des 10 dernières secondes, puis quelques secondes de vidéo de cette sortie. */
 const witness = new Witness();
 async function report(m) {
-  const film = witness.film(m.secs || 8);                  // démarre tout de suite, pendant que les photos partent
-  let photos = []; try { photos = await witness.photos(); } catch { /* jamais bloquant */ }
-  bc.postMessage({ t: 'probleme-photos', id: m.id, out: outId, photos });
-  bc.postMessage({ t: 'probleme-video', id: m.id, out: outId, blob: await film });
+  // Chaque preuve part dès qu'elle est prête : sur un PC qui rame, la vidéo ne doit pas attendre derrière les photos.
+  const say = (t, x) => bc.postMessage({ t, id: m.id, out: outId, ...x });
+  await Promise.allSettled([witness.film(m.secs || 8).then(blob => say('probleme-video', { blob })), witness.photos(p => say('probleme-photos', { photos: [p] }))]);
+  say('probleme-fin');
 }
 /** Clips « fenêtre en direct » actuellement à l'écran : ceux dont il faut la capture. */
 const liveScreens = () => (state ? Object.values(state.live.layers || {}).map(L => L.clipId).filter(id => state.show.clips[id]?.type === 'screen') : []);

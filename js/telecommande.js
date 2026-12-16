@@ -15,7 +15,7 @@ const online = () => regie && st && performance.now() - seen < SILENT;
 
 let noteT; function note(t, err) { const n = $('#note'); n.textContent = t; n.className = 'on' + (err ? ' err' : ''); clearTimeout(noteT); noteT = setTimeout(() => { n.className = ''; }, err ? 4500 : 2500); }
 function login(err) { $('#login').hidden = false; $('#login-err').textContent = err || ''; $('#code').focus(); }
-$('#login').addEventListener('submit', e => { e.preventDefault(); key = clean($('#code').value); if (key.length !== 8) return login('Le code a 8 caractères.'); $('#login').hidden = true; connect(); });
+$('#login').addEventListener('submit', e => { e.preventDefault(); key = clean($('#code').value); $('#login').hidden = true; connect(); });
 
 /* ---------- liaison ---------- */
 async function connect() {
