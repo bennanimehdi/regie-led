@@ -50,9 +50,32 @@ n.cells.a[0] = null; n.clips.y = M.newClip('gen', { id: 'y' });
 M.pruneClips(n);
 assert.ok(n.clips.x); assert.ok(!n.clips.y);
 
+// Places rapides : 3 places, clips inconnus ignorés, clip gardé au nettoyage.
+assert.deepEqual(n.quick, [null, null, null]);
+{
+  const q = M.normalizeShow({ layers: [{ id: 'fond', name: 'Fond' }, { id: 'ecran', name: 'Écran', zone: 'z1' }, { id: 'logo', name: 'Logo', keep: true }, { id: 'fx', name: 'Effets' }],
+    cells: {}, slices: [{ id: 'z1', src: { x: 0, y: 0, w: 10, h: 10 }, dst: [[0, 0], [1, 0], [1, 1], [0, 1]] }],
+    clips: { a: { type: 'image' }, b: { type: 'image', zone: 'z1' }, v: { type: 'video' }, g: { type: 'gen' } }, quick: ['a', 'inconnu', 'b', 'a'] });
+  assert.deepEqual(q.quick, ['a', null, 'b']);
+  const on = { fond: { clipId: 'v' }, ecran: { clipId: 'v' }, logo: { clipId: 'g' }, fx: { clipId: 'g' } };
+  assert.deepEqual(M.quickPlan(q, q.clips.a, on), { layer: 'fond', stop: ['ecran', 'fx'] });      // tout s'efface sauf le logo « Reste affiché »
+  assert.deepEqual(M.quickPlan(q, q.clips.b, on), { layer: 'ecran', stop: [] });                  // affiche d'un seul écran : les autres continuent
+  q.layers[0].mute = true;
+  assert.equal(M.quickPlan(q, q.clips.a, {}).layer, 'fx');                                        // calque masqué : jamais choisi
+  q.layers[0].mute = false;
+  const high = q.layers.findIndex(l => l.id === 'fx'); q.layers[high].blend = 'normal'; q.layers[high].opacity = 1; q.clips.v.type = 'video';
+  assert.equal(M.quickPlan(q, q.clips.b, { fx: { clipId: 'v' } }).layer, 'ecran');               // rien de libre au-dessus : faute de mieux
+  q.layers.push({ ...q.layers[high], id: 'haut', zone: '' });
+  assert.equal(M.quickPlan(q, q.clips.b, { fx: { clipId: 'v' } }).layer, 'haut');                // sinon au-dessus de la vidéo qui la cacherait
+  q.layers.pop();
+  q.clips.seul = { ...q.clips.v, id: 'seul' }; M.pruneClips(q, ['seul']); assert.ok(q.clips.seul);      // encore sur le mur : gardé
+  M.pruneClips(q); assert.ok(!q.clips.seul &&q.clips.a && q.clips.b && !q.clips.v);
+}
+
 assert.deepEqual(M.hexToRgb('#ff0000'), [1, 0, 0]);
 // Premier lancement (aucun show enregistré) : le show par défaut a bien sa sortie principale et une zone.
 const fresh = M.normalizeShow(null);
+assert.deepEqual(fresh.quick, [null, null, null]);                 // sans elles, la régie ne s'ouvrait plus au premier lancement
 assert.equal(fresh.outputs.length, 1); assert.equal(fresh.outputs[0].id, 'main'); assert.ok(fresh.layers.length >= 1);
 
 console.log('OK — modèle et géométrie');

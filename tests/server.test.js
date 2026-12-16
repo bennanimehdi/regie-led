@@ -106,3 +106,42 @@ test('vidéo 4K importée : copie allégée servie à part, supprimée avec l’
   await fetch(srv.url + '/api/media?name=' + encodeURIComponent('Boucle 4K.mp4'), { method: 'DELETE' });
   assert.equal((await fetch(srv.url + f.url)).status, 404, 'copie supprimée avec l’original');
 });
+
+test('problème signalé : preuves rangées, réunies dans un zip lisible, noms piégés refusés', async () => {
+  const put = (id, f, body) => fetch(`${srv.url}/api/probleme?id=${encodeURIComponent(id)}&f=${encodeURIComponent(f)}`, { method: 'POST', body });
+  assert.equal((await put('2026-12-16-21-00-00', 'etat.json', JSON.stringify({ heure: '21:00:00', journal: 'vieux' }))).status, 200);
+  assert.equal((await put('2026-12-16-21-00-00', 'sortie-main-apres.webm', Buffer.alloc(5000, 7))).status, 200);
+  assert.equal((await put('2026-12-16-21-00-00', 'remarque.txt', 'Écran figé à gauche')).status, 200);
+  for (const [id, f] of [['../x', 'etat.json'], ['a', '../../show.json'], ['a', 'x.js'], ['', 'etat.json']]) assert.equal((await put(id, f, 'x')).status, 400, id + ' / ' + f);
+  const [pb] = await (await get('/api/probleme')).json();
+  assert.equal(pb.note, 'Écran figé à gauche'); assert.equal(pb.videos, 1);
+  await fetch(srv.url + '/api/journal?id=vieux', { method: 'POST', body: '{"k":"debut"}\n' });
+
+  const r = await get('/api/diagnostic?id=actuel'); assert.equal(r.status, 200);
+  const file = path.join(tmp, 'd.zip'); fs.writeFileSync(file, Buffer.from(await r.arrayBuffer()));
+  // Relu par un autre outil que le nôtre (tar sait lire les zip sur Mac et Windows ; unzip sur Linux).
+  const { execFileSync } = await import('node:child_process'), out = path.join(tmp, 'zip'); fs.mkdirSync(out);
+  if (process.platform === 'linux') execFileSync('unzip', ['-q', file, '-d', out]); else execFileSync(process.platform === 'win32' ? path.join(process.env.SystemRoot, 'System32', 'tar.exe') : 'tar', ['-xf', file, '-C', out]);
+  assert.equal(fs.readFileSync(path.join(out, 'problemes', '2026-12-16-21-00-00', 'remarque.txt'), 'utf8'), 'Écran figé à gauche');
+  assert.equal(fs.readFileSync(path.join(out, 'problemes', '2026-12-16-21-00-00', 'sortie-main-apres.webm')).length, 5000);
+  assert.ok(fs.existsSync(path.join(out, 'journaux', 'vieux.jsonl'))); assert.ok(fs.existsSync(path.join(out, 'show.json')));
+});
+
+test('somme de contrôle du zip : la version de secours donne le même résultat', async () => {
+  const { crc } = await import('../diagnostic.js'); assert.equal(crc(Buffer.from('123456789')), 0xcbf43926);
+});
+
+test('problèmes signalés : seuls les 20 derniers sont gardés', async () => {
+  for (let i = 10; i < 35; i++) await fetch(`${srv.url}/api/probleme?id=2027-01-01-00-00-${i}&f=etat.json`, { method: 'POST', body: '{}' });
+  const all = await (await get('/api/probleme')).json();
+  assert.equal(all.length, 20); assert.equal(all[0].id, '2027-01-01-00-00-34');
+});
+
+test('port déjà pris : le serveur refusé ne touche pas au disque (copie de vidéo en cours)', async () => {
+  const d = path.join(mediaDir, '.optimise'), f = path.join(d, '.en-cours-essai.mp4'); fs.mkdirSync(d, { recursive: true });
+  await new Promise(r => setTimeout(r, 3500));                                  // ménage du vrai serveur déjà passé
+  fs.writeFileSync(f, 'x');
+  await assert.rejects(startServer({ root, dataDir, mediaDir, port: srv.port, trash: async () => {} }), { code: 'EADDRINUSE' });
+  await new Promise(r => setTimeout(r, 3500));
+  assert.ok(fs.existsSync(f), 'la copie en cours est toujours là');
+});

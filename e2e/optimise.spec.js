@@ -70,6 +70,11 @@ test('vidéo 4K importée : copie 1080p fabriquée, annoncée, lue par la sortie
     st.live.layers = { ...st.live.layers, [layer]: { clipId: id, t0: Date.now(), fade: 0 } };
     new BroadcastChannel('regie-led').postMessage({ t: 'state', show: st.show, live: st.live, opt: st.opt });
   });
+  // Marge avant saccades : mesurée dès que la sortie joue, avec la vidéo et le temps de préparation des images.
+  await regie.locator('#health').click();
+  await expect(regie.locator('.hp-marge .hp-bar')).toBeVisible({ timeout: 15_000 });
+  await expect(regie.locator('.hp-marge')).toContainText(/(bonne|moyenne|faible|épuisée) · \d+ %/);
+  if (process.env.REGIE_LED_SHOT) await regie.locator('#health-panel').screenshot({ path: process.env.REGIE_LED_SHOT });
   await expect.poll(async () => {
     const d = await regie.evaluate(() => fetch('/api/diag').then(r => r.json()));
     const s = (d.sortie?.sources || []).find(x => x.type === 'video' && x.ready);

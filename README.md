@@ -265,12 +265,20 @@ séquences du conducteur retiennent leur scène et l'ouvrent quand on les lance.
 jusqu'à « Envoyer » : on peut préparer la scène suivante pendant que la précédente est sur le mur. `show.scenes[]`, `show.sceneId`
 (scène ouverte : `show.layers / cells / cols` sont ses tableaux), `live.sceneId` (scène à la sortie, rendue par le moteur).
 
+**Accès rapide** (même barre) : 3 places communes à toutes les scènes, pour une affiche d'attente, un logo… Glisser un fichier de la
+médiathèque ou une case de la grille (copiée). Clic = en préparation, garder appuyé 0,4 s = direct à la sortie, clic quand elle est à
+la sortie = éteindre. Le clip s'affiche **à la place du reste** (sauf calques « Reste affiché ») ; menu sous le nom = toute l'image ou une seule
+zone, et alors seul cet écran change. « ✎ » : réglages et raccourci clavier ; « ✕ » : vider. `show.quick[]` (ids de clips), règle : `M.quickPlan`.
+
 ## Raccourcis personnalisés
 
 Réglages → Raccourcis clavier → **Mes raccourcis** : choisir une action (lancer un clip, afficher une colonne, envoyer, séquence
 suivante / précédente / précise, ouvrir une scène, noir, tout arrêter, arrêter ou masquer un calque, tap tempo), sa cible, puis
 « ⌨ Touche… » et appuyer sur la touche ou combinaison voulue (⇧ ⌥ ⌘ acceptés, F1…F12 aussi). Dans les réglages d'un clip, « Raccourci »
-fait la même chose pour ce clip. Un raccourci personnalisé passe avant les raccourcis d'origine et marche **depuis n'importe quelle
+fait la même chose pour ce clip ; la liste « La touche » choisit comment elle agit : **court / long** (choix d'office pour un effet :
+appui court = en préparation, touche gardée 0,4 s = direct à la sortie, nouvel appui = éteint ; sans mode Préparation, l'appui court va
+à la sortie), **allume / éteint (direct)**, lance (direct), ou lance en préparation.
+Pour passer d'un effet à l'autre, les mettre sur le **même calque** : le nouveau remplace l'ancien. Un raccourci personnalisé passe avant les raccourcis d'origine et marche **depuis n'importe quelle
 scène**. Pour une colonne ou un calque, il vise une **scène précise** (choisie dans le formulaire, par défaut la scène ouverte) : si une
 autre scène est ouverte au moment de l'appui, la régie ouvre d'abord la bonne scène puis agit. Une touche ne porte qu'un raccourci.
 Stockés dans `show.keys[]` (`{code, shift, alt, meta, action, target, scene}` ; `scene` vide = scène ouverte au moment de l'appui).
@@ -458,6 +466,12 @@ bureau ajoute processeur, mémoire totale et chaleur (Mac). Un clic ouvre le dé
 **journal** horodaté des changements d'état. Seuils : images/s < 85 % (orange) ou < 60 % (rouge) de la fréquence habituelle de l'écran,
 2 / 6 saccades par seconde, 2 / 10 images de vidéo perdues par seconde, mémoire > 3,5 / 6 Go, chaleur « élevée » / « critique ».
 
+**Marge avant saccades** (en haut du panneau, `js/margin.js`, testé) : estimation sur 10 s de la réserve qui reste, avec ce qui pèse
+le plus et quoi faire ; faible (≤ 20 %) = pastille orange et un message (au plus un toutes les 2 min), même si tout est encore fluide.
+Elle prend le point le plus chargé : temps de la carte graphique et de préparation par image, pixels de vidéo lus par seconde,
+processeur (régie et ordinateur entier), chaleur, batterie, mémoire, avance de lecture des vidéos, saccades des 10 dernières secondes.
+Les seuils de décodage (`DECODE_HW`, `DECODE_PER_CORE`) sont estimés : à régler avec les journaux (`marge`, `gpuMs`, `imgMs`, `vids`).
+
 ## Vidéos lourdes (4K) : aperçus allégés, relance automatique
 
 - **Pas de décodage en double dans la régie** : quand la préparation est identique à la sortie (rien de nouveau préparé, même
@@ -480,6 +494,37 @@ bureau ajoute processeur, mémoire totale et chaleur (Mac). Un clic ouvre le dé
   image figée depuis 2,5 s est décoincée (petit saut de 0,04 s + relance). Chaque relance est notée dans le journal.
 - Le **journal** (Aide → Ouvrir le dossier des journaux → `regie-led.log`) note aussi la carte graphique au démarrage (décodage vidéo
   matériel ou non), un plantage du processus graphique et une fenêtre de sortie qui ne répond plus.
+
+## Signaler un problème (⚑ ou touche P)
+
+Un appui marque l'instant dans le journal et garde des preuves dans `data/problemes/<date>/` (20 derniers) : photo de la régie au début
+et à la fin, `sortie-<id>-avant-NNN.jpg` (une image toutes les 0,5 s sur les 10 s **précédentes**, NNN = dixièmes de seconde avant
+l'appui), `sortie-<id>-apres.webm` (8 s de vidéo, 640 px, sans son), `etat.json`. On ne filme pas en permanence : cela chargerait
+l'ordinateur ; les images d'avant restent en mémoire, non compressées (`js/witness.js`). Santé → « ✎ Décrire » ajoute une remarque,
+« ⤓ Fichier à envoyer » réunit journaux, problèmes, show, liste des médias et `regie-led.log` dans un zip (`diagnostic.js`).
+Il contient des images et des textes du show : ne pas le joindre à un ticket GitHub (dépôt public).
+Les saccades de l'écran LED lui-même ne se voient pas dans cette vidéo : les mesures du journal (ou une vidéo au téléphone) le montrent.
+
+## Télécommande (téléphone, tablette)
+
+Réglages → Télécommande → « Autoriser » : scanner le QR code avec un téléphone sur le même Wi-Fi. Rien à installer ; « Ajouter à l'écran
+d'accueil » en fait une icône. Clip : appui court = préparation (ou sortie si le mode Préparation est coupé), appui long = sortie, appui
+sur un clip à l'antenne = éteindre. Aussi : places rapides et leur zone, scènes, colonnes, Envoyer, Suivant / Précédent, Noir, Arrêter
+(appui long), ⚑ Problème, cadenas. Liaison perdue : les boutons se bloquent, le mur continue.
+
+- `remote.js` : serveur **séparé** (port 4420, ou le suivant libre), éteint par défaut ; le serveur principal reste sur 127.0.0.1. Il ne sert
+  que la page, l'état, les miniatures et une liste fermée d'ordres (`cleanOrder`), avec un code de 8 signes (`data/telecommande.json`) et
+  une minute d'attente après 10 erreurs. Liaison non chiffrée (http) : réseau de confiance, idéalement son propre routeur.
+- Grille comme dans la régie : un calque par ligne (celui du haut passe devant), colonnes alignées, glisser sur le côté pour les suivantes. Les
+  calques sans aucun clip et les colonnes vides de la fin ne sont pas montrés.
+- **Mini écrans** (📺) : Préparation et Sortie en direct, environ 8 images/s, 400 px. Copie de ce que la **régie** dessine (jamais la fenêtre
+  de sortie) : un défaut propre au mur ou à la fenêtre de sortie ne s'y voit pas. Fabriqués seulement si un téléphone regarde ; 4 puis 2
+  images/s si la marge baisse ou si les aperçus sont allégés. Le téléphone demande l'image suivante quand il a reçu la précédente.
+- Ordres **précis** (« éteins »), jamais « bascule » ; un ordre vieux de plus de 3 s est refusé ; « Suivant » porte le numéro de la
+  séquence de départ (double appui = une seule séquence).
+- `js/remotehost.js` (régie : état, miniatures, panneau), `js/telecommande.js` + `telecommande.html` (téléphone), `js/qr.js` (QR code).
+- Windows demande au premier usage d'autoriser Régie LED sur les réseaux privés : accepter. Certains Wi-Fi d'hôtel isolent les appareils
+  entre eux : la télécommande n'y marche pas. L'écran du téléphone se met en veille tout seul (réglage du téléphone).
 
 ## Windows : sortie qui se fige sur la télé (modes d'affichage)
 
@@ -626,7 +671,7 @@ fenêtres de dialogue, et un texte seul dans son panneau (« Formats conseillés
 
 ## Raccourcis
 
-`Espace` séquence suivante · `Entrée` envoyer la préparation à la sortie · `1`…`9` lancer une colonne · `B` écran noir · `T` taper le tempo ·
+`P` signaler un problème · `Espace` séquence suivante · `Entrée` envoyer la préparation à la sortie · `1`…`9` lancer une colonne · `B` écran noir · `T` taper le tempo ·
 `F` plein écran (fenêtre de sortie) · flèches = déplacer une zone de mapping de 1 px (`Maj` = 10 px).
 `⌘ S` (Mac) / `Ctrl+S` (Windows) = clip sélectionné en « Étirer » ; une 2e fois, il revient à son remplissage d'avant (`fitPrev`).
 

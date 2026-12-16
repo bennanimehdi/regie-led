@@ -67,7 +67,7 @@ function applyAudio(src, v, clip) {
 }
 
 /** Secondes de vidéo déjà chargées devant la position de lecture. */
-function bufferedAhead(v) {
+export function bufferedAhead(v) {
   const t = v.currentTime, b = v.buffered;
   for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.05 && b.end(i) >= t) return (b.end(i) - t).toFixed(1);
   return '0';

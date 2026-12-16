@@ -1,0 +1,83 @@
+/* Régie LED — « Marge avant saccades » : estime chaque seconde ce qu'il reste de réserve à l'ordinateur, AVANT que le mur ne
+ * saccade, avec la cause principale et quoi faire. Calcul pur (aucun accès à la page), testé dans tests/margin.test.js.
+ *
+ * Chaque point surveillé donne une charge (0 = rien, 1 = limite) ; la plus haute décide de la marge (100 % − charge).
+ * - carte graphique et préparation des images : temps mesuré dans la sortie, comparé au temps disponible entre deux images ;
+ * - décodage : pixels de vidéo lus par seconde. La capacité réelle de la carte est inconnue, donc ce point ne peut pas, seul,
+ *   annoncer la limite (plafond DECODE_MAX) : il faut qu'un autre signe le confirme ;
+ * - processeur, chaleur, mémoire (sur batterie : réserve comptée un peu plus juste, et le chargeur est rappelé) ; avance de lecture des vidéos (disque lent, OneDrive) ;
+ * - signes déjà visibles sur 10 s : images en retard, images de vidéo perdues. */
+
+export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.85;
+const WINDOW = 10, WARMUP = 4, SKIP = 5;       // SKIP : secondes ignorées à l'ouverture d'une sortie (toujours hachées)
+const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+
+/** Mémoire des dernières secondes (une par régie). */
+export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0, alertAt: 0, n: 0 }; }
+
+/** Charges d'une seconde. s = { outs: [{ name, fps, ref, late, dropped, gpuMs, workMs, hidden, vids: [{ id, name, w, h, fps, ahead }] }], machine } */
+export function loadsOf(s) {
+  const m = s.machine || {}, outs = s.outs.filter(o => !o.hidden), vids = outs.flatMap(o => o.vids || []);
+  const budget = o => 1000 / Math.min(60, Math.max(24, o.ref || 60));
+  const px = vids.reduce((a, v) => a + v.w * v.h * (v.fps || 0), 0);
+  const cap = m.hwDecode === false ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : DECODE_HW;
+  return {
+    gpu: outs.reduce((a, o) => a + (o.gpuMs || 0) / budget(o), 0) * 0.9,             // × 0,9 : une carte peu chargée ralentit d'elle-même et paraît plus occupée
+    work: Math.max(0, ...outs.map(o => (o.workMs || 0) / budget(o))),
+    decode: Math.min(DECODE_MAX, px / cap),
+    cpu: Math.max(m.cpu || 0, m.sysCpu || 0) / 95,
+    heat: { fair: 0.5, serious: 0.85, critical: 1 }[m.thermal] || 0,
+    mem: (m.mem || 0) / 6000,
+    disk: vids.some(v => v.ahead != null && v.ahead < 0.5) ? 0.85 : 0,
+  };
+}
+
+/** Ajoute une seconde de mesures et rend { pct, level: 'ok' | 'warn' | 'bad', label, cause, advice, alert } ; null sans sortie visible. */
+export function marginStep(st, s, now = Date.now()) {
+  const outs = s.outs.filter(o => !o.hidden);
+  if (!outs.length) { st.hist.length = 0; st.level = 'ok'; st.n = 0; return null; }
+  const wait = { pct: null, level: 'ok', label: 'mesure en cours…', cause: '', advice: '', note: '', alert: false };
+  if (++st.n <= SKIP) return wait;
+  st.hist.push({ loads: loadsOf(s), late: Math.max(...outs.map(o => o.late || 0)), dropped: outs.reduce((a, o) => a + (o.dropped || 0), 0), slow: outs.some(o => o.ref && o.fps < Math.min(60, o.ref) * 0.85) });
+  if (st.hist.length > WINDOW) st.hist.shift();
+  if (st.hist.length < WARMUP) return wait;
+
+  const keys = Object.keys(st.hist[0].loads), mean = Object.fromEntries(keys.map(k => [k, avg(st.hist.map(h => h.loads[k])) * (s.machine?.onBattery && k !== 'mem' && k !== 'decode' ? 1.15 : 1)]));   // sur batterie, la puissance peut baisser d'un coup
+  // Une ou deux secondes isolées (lancement d'un clip, changement de scène) ne comptent pas : il en faut au moins trois sur dix.
+  const hits = f => st.hist.filter(f).length;
+  const late = hits(h => h.late >= 2), drop = hits(h => h.dropped >= 2), slow = hits(h => h.slow), sign = Math.max(late, drop, slow);
+  const seen = sign >= 5 ? 1 : sign >= 3 ? 0.85 : 0;
+  const [top, topLoad] = Object.entries(mean).sort((a, b) => b[1] - a[1])[0];
+  const load = Math.max(seen, topLoad), pct = Math.round(100 * Math.max(0, 1 - load));
+  // Hystérésis de 5 points : la jauge ne clignote pas entre deux états.
+  const k = st.level === 'ok' ? 0 : 5;
+  const level = pct <= (st.level === 'bad' ? 10 : 5) ? 'bad' : pct <= 20 + k ? 'warn' : 'ok';
+  st.since = level === st.level ? st.since + 1 : 0; st.level = level;
+  const label = level === 'bad' ? 'épuisée' : level === 'warn' ? 'faible' : pct < 45 ? 'moyenne' : 'bonne';
+  // Aucun point chargé mais des saccades : un ralentissement qui ne vient pas de la régie.
+  const key = seen > topLoad && topLoad < 0.55 ? 'other' : top;
+  const alert = level !== 'ok' && st.since === 3 && now - st.alertAt > 120000;      // dure depuis 3 s ; au plus un message toutes les 2 min
+  if (alert) st.alertAt = now;
+  return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), note: s.machine?.onBattery ? 'Ordinateur sur batterie : il se bride pour économiser, branche le chargeur.' : '', alert };
+}
+
+const list = a => (a.length > 1 ? a.slice(0, -1).join(', ') + ' et ' + a.at(-1) : a[0] || '');
+/** Cause et conseil, en clair. */
+function explain(key, s, outs) {
+  const m = s.machine || {}, vids = outs.flatMap(o => o.vids || []), big = [...vids].sort((a, b) => b.w * b.h * b.fps - a.w * a.h * a.fps)[0];
+  const n = vids.length, nVids = n > 1 ? `${n} vidéos lues en même temps` : 'la vidéo en cours', names = [...new Set(vids.filter(v => v.ahead != null && v.ahead < 0.5).map(v => `« ${v.name} »`))];
+  const lighter = big && Math.min(big.w, big.h) > 1200 ? `allège « ${big.name} » (⚡ Alléger, sortie fermée)` : n > 1 ? 'arrête une vidéo, ou mets la même vidéo dans plusieurs zones (elle n\'est lue qu\'une fois)' : 'essaie une version plus légère de la vidéo';
+  switch (key) {
+    case 'decode': return { cause: `${nVids}${big ? `, la plus lourde : « ${big.name} » (${big.w}×${big.h})` : ''}${m.hwDecode === false ? ', décodées par le processeur' : ''}`,
+      advice: lighter + (m.hwDecode === false ? ' ; ou menu Affichage → « Décoder les vidéos avec la carte graphique »' : '') };
+    case 'gpu': return { cause: 'la carte graphique est très occupée', advice: `retire un effet ou un calque${outs.length > 1 ? ', ou ferme une sortie secondaire' : ''}` };
+    case 'work': return { cause: 'la préparation de chaque image prend presque tout le temps disponible', advice: 'retire des calques, ou arrête une vidéo' };
+    case 'cpu': { const others = (m.sysCpu || 0) > (m.cpu || 0) + 25;
+      return { cause: `processeur à ${Math.min(100, Math.max(m.cpu || 0, m.sysCpu || 0))} %${others ? ', surtout à cause d\'autres logiciels' : ''}`, advice: others ? 'ferme les autres logiciels (navigateur, OneDrive, mises à jour…)' : n ? lighter : 'retire des effets ou des calques' }; }
+    case 'heat': return { cause: 'ordinateur chaud : il se bride pour refroidir', advice: 'surélève-le, dégage les aérations, éloigne-le des projecteurs' };
+    case 'mem': return { cause: `la régie utilise ${((m.mem || 0) / 1024).toFixed(1).replace('.', ',')} Go de mémoire`, advice: 'dès une pause, ferme et rouvre la régie' };
+    case 'disk': return { cause: `${list(names) || 'une vidéo'} n'${names.length > 1 ? 'ont' : 'a'} presque plus d'avance de lecture : disque lent ou OneDrive`, advice: 'garde les vidéos sur le disque de l\'ordinateur, pas sur une clé USB ni OneDrive' };
+    case 'other': return { cause: 'ralentissements courts qui ne viennent pas de la régie (Windows, pilote ou autre logiciel)', advice: 'ferme les autres logiciels et coupe les mises à jour' };
+    default: return { cause: '', advice: '' };
+  }
+}

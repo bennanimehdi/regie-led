@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('regieDesktop', {
   journal: (id, body) => ipcRenderer.invoke('regie:journal', id, body),
   /** Événements de l'ordinateur (veille, écran verrouillé, fenêtre bloquée, carte graphique plantée) : { t, quoi }. */
   onSystem: cb => ipcRenderer.on('regie:sys', (_e, m) => cb(m)),
+  /** Photo (JPEG) de la fenêtre de la régie, pour le bouton « Problème ». */
+  capture: () => ipcRenderer.invoke('regie:capture'),
   /** Ouvre le dossier des journaux de diagnostic (data/journaux). */
   openJournals: () => ipcRenderer.send('regie:open-journals'),
 });
