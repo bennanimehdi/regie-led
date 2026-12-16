@@ -138,11 +138,12 @@ export function emptyShow(name = 'Nouveau show') {
   show.slices.push(newSlice(show, 'Écran principal'));
   return normalizeShow(show);   // ajoute tout ce qu'un show doit avoir (sorties, raccourcis…) : sans ça, l'écran plantait après « Nouveau show »
 }
+export const QUICK_MAX = 3;                                // places rapides de la barre des scènes
 export function defaultShow() {
   const layers = [newLayer('Fond'), newLayer('Média'), newLayer('Titres')];
   const show = {
     name: 'Nouveau show', cols: 8, bpm: 120, comp: { w: 1920, h: 1080 }, output: { w: 1920, h: 1080 },
-    layers, clips: {}, cells: {}, cues: [], slices: [], master: { opacity: 1 }, customOut: false, keys: [], pool: [], files: null,
+    layers, clips: {}, cells: {}, cues: [], slices: [], master: { opacity: 1 }, customOut: false, keys: [], pool: [], quick: Array(QUICK_MAX).fill(null), files: null,
     outputs: [{ id: 'main', name: 'LED principale', mode: 'comp', zoneId: '', hidden: [], screen: '' }],
   };
   for (const l of layers) show.cells[l.id] = Array(show.cols).fill(null);
@@ -223,6 +224,8 @@ export function normalizeShow(s) {
   if (!show.conductors.length) show.conductors = [{ id: uid(), name: 'Conducteur 1', cues: [], pos: -1 }];
   bindConductor(show, show.condId);
   show.pool = (Array.isArray(show.pool) ? show.pool : []).filter((id, i, a) => show.clips[id] && a.indexOf(id) === i);   // éléments créés (texte, effet, diaporama…) rangés dans la médiathèque
+  // Places rapides (barre des scènes) : 3 clips communs à toutes les scènes, null = place vide.
+  show.quick = Array.from({ length: QUICK_MAX }, (_, i) => { const id = Array.isArray(show.quick) ? show.quick[i] : null; return typeof id === 'string' && show.clips[id] ? id : null; });
   // Médiathèque du show : noms des fichiers (media/), « doc:<id> », « ppt:<nom> ». null = show ancien : tout le dossier est visible.
   show.files = Array.isArray(show.files) ? show.files.filter((f, i, a) => typeof f === 'string' && f && a.indexOf(f) === i) : null;
   // Ordre de la médiathèque choisi à la main (shows anciens sans « files » ; sinon c'est l'ordre de « files » qui compte).
@@ -276,12 +279,34 @@ export function newScene(show, name) {
 }
 
 /** Supprime les clips qui ne sont plus utilisés ni dans une grille ni dans le conducteur. */
-export function pruneClips(show) {
-  const used = new Set();
+/** `keep` : clips encore à l'écran, à garder même s'ils ne sont plus rangés nulle part. */
+export function pruneClips(show, keep = []) {
+  const used = new Set(keep);
   for (const sc of show.scenes || [{ cells: show.cells }]) for (const row of Object.values(sc.cells)) for (const id of row) if (id) used.add(id);
   for (const c of allCues(show)) for (const id of Object.values(c.layers)) if (id) used.add(id);
+  for (const id of show.quick || []) if (id) used.add(id);                          // places rapides
   for (const id of show.pool || []) used.add(id);                                   // éléments créés, gardés dans la médiathèque
   for (const id of Object.keys(show.clips)) if (!used.has(id)) delete show.clips[id];
+}
+
+/** Place rapide : calque qui affiche ce clip dans la scène ouverte, et calques à éteindre pour qu'il se voie.
+ *  Clip sur toute l'image : il prend la place de tout, sauf des calques « Reste affiché ». Clip d'une zone : il ne remplace que ce
+ *  qui joue dans cette zone, les autres écrans continuent. `layers` = état de lecture (préparation ou sortie). null : aucun calque libre. */
+export function quickPlan(show, clip, layers) {
+  const zoneOf = (c, l) => { const id = c?.zone === 'all' ? '' : (c?.zone || l.zone || ''); return show.slices.some(z => z.id === id) ? id : ''; };
+  const zone = zoneOf(clip, { zone: '' }), playing = l => show.clips[layers[l.id]?.clipId] || null;
+  const usable = show.layers.filter(l => !l.mute && +l.opacity > 0 && !(show.outputs?.[0]?.hidden || []).includes(l.id) && !(l.keep && playing(l) && playing(l) !== clip));
+  // Le calque le plus neutre : pas « Reste affiché », opaque, mélange normal ; à égalité, celui du fond (toute l'image) ou du haut (zone).
+  const score = l => (l.keep ? 4 : 0) + (+l.opacity < 1 ? 2 : 0) + (l.blend && l.blend !== 'normal' ? 2 : 0);
+  const best = list => list.reduce((a, l) => (a && score(a) <= score(l) ? a : l), null);
+  // Une image ou une vidéo pleine sur un calque plus haut cacherait l'affiche d'une zone : on prend alors un calque libre au-dessus d'elle.
+  const hides = l => { const c = playing(l); return c && c !== clip && !l.keep && !zoneOf(c, l) && +l.opacity === 1 && (!l.blend || l.blend === 'normal') && ['video', 'image', 'slideshow', 'doc', 'camera', 'screen'].includes(c.type); };
+  const top = zone ? show.layers.findLastIndex(hides) : -1, above = l => show.layers.indexOf(l) > top;
+  const layer = zone
+    ? best(usable.filter(l => l.zone === zone && above(l))) || best(usable.filter(l => !l.zone && above(l) && (!playing(l) || playing(l) === clip)).reverse()) || best(usable.filter(l => l.zone === zone)) || best(usable.filter(l => !l.zone && (!playing(l) || playing(l) === clip)).reverse())
+    : best(usable.filter(l => !l.zone)) || best(usable);
+  if (!layer) return null;
+  return { layer: layer.id, stop: show.layers.filter(l => l !== layer && !l.keep && playing(l) && (!zone || zoneOf(playing(l), l) === zone)).map(l => l.id) };
 }
 
 /* ---------- Géométrie du mapping ---------- */

@@ -257,6 +257,23 @@ body.resizing { cursor: col-resize; user-select: none; }
 .scenebar .sc { font-weight: 600; } .scenebar .sc.on { background: var(--gold); border-color: var(--gold); color: #1a1200; }
 .scenebar .sc.live { box-shadow: 0 0 0 2px var(--red); } .scenebar .sc.live::before { content: "● "; color: var(--red); }
 .scenebar .sc.on.live::before { color: #7a0d10; }
+/* accès rapide : 3 places dans la barre des scènes */
+.scenebar { container-type: inline-size; }
+@container (max-width: 760px) { .scenebar .sb-t { display: none; } .scenebar .sb-sep { margin: 0 2px; } }      /* petit portable : les titres s'effacent pour que tout tienne sur une ligne */
+.qk-row { display: flex; gap: 5px; flex: 1 1 300px; min-width: 0; }      /* les 3 places restent ensemble, sur une seule ligne */
+.qk { flex: 0 1 138px; min-width: 0; font-size: 10px; position: relative; display: flex; align-items: center; gap: 5px; height: 32px; padding: 2px; border-radius: 7px; border: 1px solid var(--line2); background: var(--panel2); cursor: pointer; overflow: hidden; user-select: none; touch-action: manipulation; }
+.qk:hover { border-color: var(--mut); }
+.qk.empty { justify-content: center; border-style: dashed; background: none; color: var(--mut); flex-basis: 78px; }
+.qk-t { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0; line-height: 13px; }
+.shapebar .qk-z { width: 100%; padding: 0 12px 0 0; background-position: right 0 center; height: 13px; line-height: 13px; min-height: 0; font-size: 9.5px; border: 0; background: none; color: var(--gold); cursor: pointer; }
+.qk-th { position: relative; width: 40px; height: 26px; border-radius: 5px; overflow: hidden; background: #000; flex: none; pointer-events: none; }
+.qk-th img, .qk-th video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.qk-th .th-text { font-size: 8px; padding: 2px; } .qk-th .th-cam { padding: 0; font-size: 8px; }
+.qk-n { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.qk.sel { border-color: var(--blue); } .qk.over { border-color: var(--gold); border-style: solid; box-shadow: 0 0 0 2px var(--gold); }
+.qk.staged { border-color: var(--gold); box-shadow: 0 0 0 1px var(--gold); } .qk.playing { border-color: var(--green); box-shadow: 0 0 0 1px var(--green); }
+.qk-b { position: absolute; top: 1px; right: 2px; width: 17px; height: 14px; line-height: 14px; border: 0; border-radius: 5px; padding: 0; font-size: 11px; background: rgba(0,0,0,.8); color: #fff; cursor: pointer; opacity: 0; }
+.qk-b[data-act="quick-edit"] { right: 21px; } .qk:hover .qk-b { opacity: 1; }
 /* raccourcis */
 .keys-list { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 10px; }
 .key-row { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 6px; background: var(--panel2); font-size: 12px; }
@@ -650,8 +667,14 @@ details { margin: 10px 0 4px; } summary { cursor: pointer; color: var(--mut); fo
 .health i { width: 9px; height: 9px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green); }
 .health.warn { border-color: #6b5320; } .health.warn i { background: var(--gold); box-shadow: 0 0 8px var(--gold); }
 .health.bad { background: #5a1d1f; border-color: var(--red); animation: blink 1s steps(2) infinite; } .health.bad i { background: var(--red); box-shadow: 0 0 8px var(--red); }
+.health.flag { font-size: 13px; line-height: 1; color: var(--mut); } .health.flag:hover { color: var(--txt); } .health.flag.on { background: var(--red); border-color: var(--red); color: #fff; animation: blink 1s steps(2) infinite; }
+.hp-pb { display: flex; align-items: center; gap: 8px; } .hp-pb span { flex: 1; min-width: 0; } .hp-pb time { color: var(--txt); font-weight: 600; }
 .health-panel { position: fixed; top: 58px; right: 12px; z-index: 70; width: min(440px, 94vw); max-height: calc(100vh - 80px); overflow-y: auto; background: var(--panel); border: 1px solid var(--line2); border-radius: 12px; padding: 12px; box-shadow: 0 18px 50px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 8px; }
 .hp-h { display: flex; justify-content: space-between; align-items: center; } .hp-h b { text-transform: uppercase; letter-spacing: .08em; font-size: 12px; color: var(--mut); } .hp-h .x { opacity: 1; }
+.hp-marge { --c: var(--green); flex: none; background: var(--panel2); border: 1px solid var(--line2); border-radius: 8px; padding: 10px; font-size: 12px; }
+.hp-marge.mid, .hp-marge.warn { --c: var(--gold); } .hp-marge.warn { border-color: var(--gold); } .hp-marge.bad { --c: var(--red); border-color: var(--red); } .hp-marge.off { opacity: .7; }
+.hp-marge .hp-row span b { color: var(--c); } .hp-marge p { margin: 6px 0 0; color: var(--mut); line-height: 1.4; } .hp-marge p b { color: var(--txt); }
+.hp-bar { height: 10px; margin-top: 8px; border-radius: 5px; background: #0a0b0d; overflow: hidden; } .hp-bar i { display: block; height: 100%; border-radius: 5px; background: var(--c); transition: width .6s; }
 .hp-out { background: var(--panel2); border-radius: 8px; padding: 8px 10px; border-left: 3px solid var(--line2); }
 .hp-out.ok { border-left-color: var(--green); } .hp-out.warn { border-left-color: var(--gold); } .hp-out.bad { border-left-color: var(--red); } .hp-out.off { opacity: .6; }
 .hp-row { display: flex; align-items: center; gap: 8px; } .hp-row span { margin-left: auto; color: var(--mut); font-size: 11px; }
@@ -661,3 +684,8 @@ details { margin: 10px 0 4px; } summary { cursor: pointer; color: var(--mut); fo
 .hp-why { margin: 6px 0 0; font-size: 11px; color: #ffd27a; }
 .hp-log { font-size: 11px; color: var(--mut); display: flex; flex-direction: column; gap: 3px; } .hp-log > b { color: var(--txt); text-transform: uppercase; letter-spacing: .06em; font-size: 10px; }
 .hp-log div.bad { color: #ffb3b4; } .hp-log div.warn { color: #ffd27a; } .hp-log div.ok { color: var(--green); } .hp-log time { color: var(--mut); margin-right: 4px; }
+
+/* ---------- panneau Télécommande (Réglages) ---------- */
+.rc { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; margin: 8px 0; } .rc > div { flex: 1; min-width: 190px; }
+.rc .qr { width: 190px; height: 190px; border-radius: 8px; flex: none; } .rc-url { color: var(--txt); user-select: text; } .rc-key { color: var(--gold); font-size: 16px; letter-spacing: .08em; user-select: text; }
+.note.rc-err { color: #ff9a9b; } .rc-ok { color: var(--green); }

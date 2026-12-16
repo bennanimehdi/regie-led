@@ -2,10 +2,11 @@
  * Elle reçoit l'état de la régie (BroadcastChannel) et fait son propre rendu : si la régie est rechargée
  * ou fermée, la sortie continue d'afficher la dernière image demandée. */
 import { Engine } from './engine.js';
-import { sharedStream, directStream } from './sources.js';
+import { sharedStream, directStream, bufferedAhead } from './sources.js';
 import { startReceiver } from './relay.js';
 import { Meter, meterCtx, meterRunning } from './meter.js';
 import { outputById } from './model.js';
+import { Witness } from './witness.js';
 
 // Quelle sortie est cette fenêtre ? output.html = la principale (LED, mapping, son) ; output.html?out=<id> = une sortie secondaire
 // (retour conférenciers, autre salle…) : toute la composition ou une zone en plein cadre, sans ses calques masqués, sans son.
@@ -53,9 +54,18 @@ bc.onmessage = e => {
   const m = e.data;
   if (m.t === 'state') apply(m);
   else if (m.t === 'audio') eng.audio = m.v;
+  else if (m.t === 'probleme') report(m);
   else if (m.t === 'reload') location.reload();          // la régie a un code plus récent que cette fenêtre
   else if (m.t === 'close' && m.out === outId && !isMain) window.close();   // cette sortie vient d'être supprimée dans la régie
 };
+/* Bouton « ⚑ Problème » de la régie : photos des 10 dernières secondes, puis quelques secondes de vidéo de cette sortie. */
+const witness = new Witness();
+async function report(m) {
+  // Chaque preuve part dès qu'elle est prête : sur un PC qui rame, la vidéo ne doit pas attendre derrière les photos.
+  const say = (t, x) => bc.postMessage({ t, id: m.id, out: outId, ...x });
+  await Promise.allSettled([witness.film(m.secs || 8).then(blob => say('probleme-video', { blob })), witness.photos(p => say('probleme-photos', { photos: [p] }))]);
+  say('probleme-fin');
+}
 /** Clips « fenêtre en direct » actuellement à l'écran : ceux dont il faut la capture. */
 const liveScreens = () => (state ? Object.values(state.live.layers || {}).map(L => L.clipId).filter(id => state.show.clips[id]?.type === 'screen') : []);
 const relay = startReceiver(liveScreens, id => !!directStream(id));
@@ -92,18 +102,45 @@ setInterval(() => {
  *  late    = images affichées en retard (saccades : intervalle > 1,7 × l'intervalle habituel) pendant la dernière seconde,
  *  maxMs   = pire intervalle entre deux images (ms), dropped = images de vidéo perdues par le décodeur pendant la seconde,
  *  videos  = vidéos en cours de lecture, heavy = celles plus grandes que du 1080p, heap = mémoire JavaScript de la fenêtre (Mo). */
-const hl = { last: 0, d: [], dropped: 0 };
+const hl = { last: 0, d: [], dropped: 0, work: [], frames: new Map(), at: 0 };
+const p90 = a => { const x = [...a].sort((m, n) => m - n); return x.length ? Math.round(x[Math.min(x.length - 1, Math.floor(x.length * 0.9))] * 10) / 10 : null; };
+/* Temps de la carte graphique par image (jauge « Marge ») : une image sur 12 seulement, pour ne rien coûter. Pas disponible sur
+ * toutes les cartes (gpuMs reste alors null) ; abandonné à la première erreur. */
+const gpuT = { gl: eng.gl, x: null, q: null, wait: [], ms: [], n: 0 };
+try { gpuT.x = eng.gl?.getExtension('EXT_disjoint_timer_query_webgl2') || null; } catch { /* pas disponible */ }
+function gpuBegin() {
+  const g = gpuT; if (!g.x || g.q || g.wait.length > 3 || ++g.n % 12) return;
+  try { g.q = g.gl.createQuery(); g.gl.beginQuery(g.x.TIME_ELAPSED_EXT, g.q); } catch { g.x = null; }
+}
+function gpuEnd() {
+  const g = gpuT; if (!g.x) return;
+  try {
+    if (g.q) { g.gl.endQuery(g.x.TIME_ELAPSED_EXT); g.wait.push(g.q); g.q = null; }
+    const q = g.wait[0];
+    if (q && g.gl.getQueryParameter(q, g.gl.QUERY_RESULT_AVAILABLE)) {
+      const ns = g.gl.getQueryParameter(q, g.gl.QUERY_RESULT), bad = g.gl.getParameter(g.x.GPU_DISJOINT_EXT);
+      g.wait.shift(); g.gl.deleteQuery(q);
+      if (!bad && ns > 0 && ns < 1e9) { g.ms.push(ns / 1e6); if (g.ms.length > 20) g.ms.shift(); }
+    }
+  } catch { g.x = null; }
+}
 function healthSample() {
   const d = hl.d.splice(0), sorted = [...d].sort((a, b) => a - b), med = sorted[Math.floor(sorted.length / 2)] || 16.7;
-  let dropped = 0, videos = 0; const heavy = [];
-  for (const e of eng.sources.values()) {
+  let dropped = 0, videos = 0; const heavy = [], vids = [], now = performance.now(), secs = hl.at ? (now - hl.at) / 1000 : 1, frames = new Map(); hl.at = now;
+  for (const [id, e] of eng.sources) {
     const v = e.src.v; if (!v) continue;
-    dropped += v.getVideoPlaybackQuality?.().droppedVideoFrames || 0;
-    if (!v.paused && v.readyState >= 2) { videos++; if (v.videoWidth * v.videoHeight > 2200000) heavy.push(`${e.src.clip?.name || 'vidéo'} (${v.videoWidth}×${v.videoHeight})`); }
+    const q = v.getVideoPlaybackQuality?.(), total = q?.totalVideoFrames || 0;
+    dropped += q?.droppedVideoFrames || 0; frames.set(id, total);
+    if (!v.paused && v.readyState >= 2 && !e.src.stream && vids.length < 20) {
+      // Avance de lecture : près de la fin d'une boucle elle est courte, c'est normal (null = pas d'avis).
+      const ahead = +bufferedAhead(v), left = v.duration - v.currentTime;
+      vids.push({ id, name: e.src.clip?.name || 'vidéo', w: v.videoWidth, h: v.videoHeight, fps: hl.frames.has(id) ? Math.max(0, Math.round((total - hl.frames.get(id)) / secs)) : 0, ahead: left > ahead + 1 ? ahead : null });
+    }
+    if (!v.paused && v.readyState >= 2) { videos++; if (v.videoWidth * v.videoHeight > 3000000) heavy.push(`${e.src.clip?.name || 'vidéo'} (${v.videoWidth}×${v.videoHeight})`); }
   }
-  const dd = Math.max(0, dropped - hl.dropped); hl.dropped = dropped;
+  const dd = Math.max(0, dropped - hl.dropped); hl.dropped = dropped; hl.frames = frames;
   return { late: d.filter(x => x > Math.max(20, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
-    dropped: dd, videos, heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
+    dropped: dd, videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
 }
 function loop(ts) {
   requestAnimationFrame(loop);
@@ -111,6 +148,10 @@ function loop(ts) {
   // HP, un PC occupé décalait l'appel de quelques ms et comptait « 15 saccades/s » à 60 i/s, image la plus lente 29 ms (rien de visible).
   const tnow = Number.isFinite(ts) ? ts : performance.now(); if (hl.last) hl.d.push(tnow - hl.last); hl.last = tnow;
   if (!state) return;
+  const t0 = performance.now(); gpuBegin();
+  try { draw(); witness.tick(eng.canvas, t0); } finally { gpuEnd(); hl.work.push(performance.now() - t0); }
+}
+function draw() {
   const c = eng.canvas, o = me();
   if (isMain) {
     const { w, h } = state.show.output;

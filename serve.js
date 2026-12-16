@@ -14,6 +14,8 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { createOptimiser } from './optimise.js';
+import { createDiagnostic, PB_ID, PB_FILE } from './diagnostic.js';
+import { createRemote } from './remote.js';
 
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -141,7 +143,8 @@ export function startServer(opts = {}) {
   // Dossier de travail dans /private/tmp : c'est le seul endroit où Word (application « bac à sable ») accepte d'écrire son PDF.
   const WORK = process.platform === 'darwin' ? '/private/tmp/regie-led-conversion' : path.join(DATA, 'conversion');
   let converting = false;
-  const diag = {};
+  const remote = createRemote({ root, dataDir: DATA, ...opts.remote });      // télécommande Wi-Fi : serveur à part, éteint par défaut
+  const diag = {}, problems = createDiagnostic({ dataDir: DATA, mediaDir: MEDIA, logFile: opts.logFile });
   fs.mkdirSync(MEDIA, { recursive: true });
   fs.mkdirSync(BACKUPS, { recursive: true });
 
@@ -204,7 +207,6 @@ export function startServer(opts = {}) {
   const opt = createOptimiser({ ffmpeg: FFMPEG, mediaDir: MEDIA, store: idx, save: saveIdx,
     log: (lvl, msg) => (lvl === 'warn' ? console.warn(msg) : console.log(msg)) });
   opt.setHasher(mediaHash);
-  setTimeout(() => opt.tidy().catch(() => {}), 3000);
   const isVideo = name => VIDEO.has(path.extname(name).toLowerCase());
 
   /** Un fichier au contenu identique (même taille puis même empreinte) est-il déjà dans media/ ? */
@@ -294,7 +296,6 @@ export function startServer(opts = {}) {
     saveIdx();
     return { files: done.map(({ file, ...f }) => f), freed: done.reduce((a, f) => a + f.size, 0) };
   }
-  if (idx.autoClean > 0) setTimeout(() => cleanUnused(idx.autoClean).then(r => { if (r.files.length) diag.nettoyage = { at: new Date().toISOString(), ...r }; }).catch(() => {}), 15000);
 
   async function listMedia() {
     const out = [];
@@ -484,6 +485,8 @@ export function startServer(opts = {}) {
         if (origin && !/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin)) return send(res, 403, { error: 'Origine refusée' });
       }
 
+      if (await remote.local(req, res, url)) return;
+
       if (p === '/api/diag') {                                       // dépannage : dernier état envoyé par la régie et par la sortie
         if (req.method === 'GET') return send(res, 200, diag);
         if (req.method === 'POST') {
@@ -516,6 +519,21 @@ export function startServer(opts = {}) {
             return res.end(buf);
           } catch { return send(res, 404, { error: 'Journal introuvable' }); }
         }
+      }
+
+      if (p === '/api/probleme') {                                   // bouton « ⚑ Problème » : photos, vidéo, état, remarque
+        if (req.method === 'GET') return send(res, 200, await problems.list());
+        const id = url.searchParams.get('id') || '', f = url.searchParams.get('f') || '';
+        if (req.method !== 'POST' || !PB_ID.test(id) || !PB_FILE.test(f)) return send(res, 400, { error: 'Nom invalide' });
+        await problems.put(id, f, await readBody(req, 30 * 1024 * 1024));
+        return send(res, 200, { ok: true });
+      }
+      if (p === '/api/diagnostic' && req.method === 'GET') {         // tout réuni dans un seul fichier à envoyer
+        const id = url.searchParams.get('id') || '';
+        if (!PB_ID.test(id)) return send(res, 400, { error: 'Nom de journal invalide' });
+        const buf = await problems.zip(id);
+        res.writeHead(200, { 'Content-Type': 'application/zip', 'Cache-Control': 'no-store', 'Content-Length': buf.length, 'Content-Disposition': `attachment; filename="diagnostic-regie-${id}.zip"` });
+        return res.end(buf);
       }
 
       if (p === '/api/version' && req.method === 'GET') {            // date du fichier le plus récent : la sortie se recharge si elle est en retard
@@ -771,10 +789,15 @@ export function startServer(opts = {}) {
   });
 
   return new Promise((resolve, reject) => {
-    server.once('error', reject);
+    server.once('error', e => { opt.stop(); remote.stop().finally(() => reject(e)); });
     server.listen(opts.port ?? 4400, opts.host || '127.0.0.1', () => {
       const port = server.address().port, url = 'http://localhost:' + port;
-      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, optimiser: opt, close: () => { opt.stop(); return new Promise(r => server.close(r)); } });
+      remote.start();
+      // Ménage du disque : seulement une fois ce serveur vraiment ouvert. Port déjà pris = un autre serveur travaille dans ces dossiers (ou nous au
+      // 2e essai) : le ménage du serveur refusé effaçait la copie allégée en cours de fabrication.
+      setTimeout(() => opt.tidy().catch(() => {}), 3000);
+      if (idx.autoClean > 0) setTimeout(() => cleanUnused(idx.autoClean).then(r => { if (r.files.length) diag.nettoyage = { at: new Date().toISOString(), ...r }; }).catch(() => {}), 15000);
+      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, optimiser: opt, remote, close: async () => { opt.stop(); await remote.stop(); return new Promise(r => server.close(r)); } });
     });
   });
 }

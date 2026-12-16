@@ -219,12 +219,20 @@ function setupPermissions() {
  * sans aucune fenêtre de choix (le sélecteur système de macOS s'afficherait aussi sur la TV des spectateurs). */
 let preferCap = null;
 /** Santé de l'ordinateur pour l'indicateur de la régie : processeur et mémoire de toute l'application, état thermique (Mac). */
+let cpuPrev = null, sysCpu = null;
+/** Occupation du processeur par tout l'ordinateur (%), autres logiciels compris, depuis l'appel précédent. */
+function systemCpu() {
+  const t = os.cpus().reduce((a, c) => { const x = c.times; return { idle: a.idle + x.idle, all: a.all + x.user + x.nice + x.sys + x.idle + x.irq }; }, { idle: 0, all: 0 });
+  if (cpuPrev && t.all > cpuPrev.all) sysCpu = Math.round(100 * (1 - (t.idle - cpuPrev.idle) / (t.all - cpuPrev.all)));
+  cpuPrev = t;
+  return sysCpu;
+}
 ipcMain.handle('regie:metrics', () => {
   const m = app.getAppMetrics();
   let thermal = 'unknown'; try { thermal = powerMonitor.getCurrentThermalState?.() || 'unknown'; } catch { /* pas sur ce système */ }
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
-    gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: (globalThis.navigator?.hardwareConcurrency) || 0,
+    gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, sysCpu: systemCpu(),
     gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow,
     // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
     outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };
@@ -342,6 +350,10 @@ function refreshMenu() { Menu.setApplicationMenu(buildMenu(ctx)); }
 
 ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged, dataDir, mediaDir }; });
 ipcMain.on('regie:restart-update', () => updater?.restart());
+/** Photo de la fenêtre de la régie (bouton « ⚑ Problème ») : exactement ce que l'opérateur a devant lui. */
+ipcMain.handle('regie:capture', async () => {
+  try { const img = await regieWin.webContents.capturePage(), w = img.getSize().width; return (w > 1600 ? img.resize({ width: 1600 }) : img).toJPEG(80); } catch { return null; }
+});
 ipcMain.on('regie:open-journals', () => { const d = path.join(dataDir, 'journaux'); fs.mkdirSync(d, { recursive: true }); shell.openPath(d); });
 /** Fiche de l'ordinateur pour l'enregistreur de diagnostic : système, écrans, carte graphique, réglages d'affichage. */
 /** Enregistreur de diagnostic : lignes écrites ici directement, sans passer par le serveur local. Par le serveur, un journal
@@ -394,8 +406,8 @@ app.whenReady().then(async () => {
   const frontApp = process.platform === 'darwin' ? path.resolve(process.execPath, '..', '..', '..') : '';
   // Convertisseur vidéo (vidéos allégées) : livré dans Resources/ffmpeg ; en développement, serve.js prend celui de ffmpeg-static.
   const ffmpeg = packaged ? path.join(process.resourcesPath, 'ffmpeg', 'ffmpeg' + (process.platform === 'win32' ? '.exe' : '')) : undefined;
-  try { srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 4410, trash, frontApp, ffmpeg }); }
-  catch (e) { log.warn(`Port 4410 indisponible (${e.code || e.message}) : port libre au hasard, les réglages du navigateur ne seront pas conservés.`); srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 0, trash, frontApp, ffmpeg }); }
+  try { srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 4410, trash, frontApp, ffmpeg, logFile: log.transports.file.getFile().path }); }
+  catch (e) { log.warn(`Port 4410 indisponible (${e.code || e.message}) : port libre au hasard, les réglages du navigateur ne seront pas conservés.`); srv = await startServer({ root: appRoot, dataDir, mediaDir, toolsDir, port: 0, trash, frontApp, ffmpeg, logFile: log.transports.file.getFile().path }); }
   log.info(`Régie LED ${app.getVersion()} — serveur ${srv.url} — shows : ${dataDir} — médias : ${mediaDir}`);
   log.info(`Mode d'affichage : ${GFX_MODES[gfxMode].label} ; décodage vidéo : ${hwDecodeNow ? 'carte graphique' : 'processeur'}${typeof settings.hwDecode === 'boolean' ? '' : ' (automatique)'} ; plein écran de la sortie : ${outFsMode() === 'borderless' ? 'fenêtre sans bordure' : 'plein écran du système'}`);
   // Lu une fois le processus graphique prêt : lu ici directement, l'état affichait « disabled_software » alors que la carte était active.

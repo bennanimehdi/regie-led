@@ -5,7 +5,7 @@ import path from 'node:path';
 
 const DIRS = ['js', 'electron', 'tests', 'scripts', 'e2e'];
 const SKIP = new Set(['js/pdf.min.js', 'js/pdf.worker.min.js']);
-const files = ['serve.js', 'eslint.config.js', 'playwright.config.js'].filter(f => fs.existsSync(f));
+const files = ['serve.js', 'optimise.js', 'diagnostic.js', 'remote.js', 'eslint.config.js', 'playwright.config.js'].filter(f => fs.existsSync(f));
 for (const d of DIRS) if (fs.existsSync(d))
   for (const f of fs.readdirSync(d, { recursive: true })) {
     const rel = path.posix.join(d, String(f).split(path.sep).join('/'));

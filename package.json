@@ -1,7 +1,7 @@
 {
   "name": "regie-led",
   "productName": "Régie LED",
-  "version": "0.2.0-beta.22",
+  "version": "0.2.0-beta.23",
   "description": "Bennani Events Régie LED — pilotage simple d'écrans géants à LED : clips, textes, caméra, effets, conducteur et mapping en formes libres.",
   "private": true,
   "type": "module",
@@ -56,6 +56,9 @@
       "electron/**",
       "serve.js",
       "optimise.js",
+      "diagnostic.js",
+      "remote.js",
+      "telecommande.html",
       "index.html",
       "output.html",
       "logo.png",

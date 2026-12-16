@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Régie LED</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0c0d10">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<link rel="icon" href="/logo.png">
+<link rel="apple-touch-icon" href="/logo.png">
+<link rel="stylesheet" href="/telecommande.css">
+</head>
+<body>
+<header>
+  <span id="dot"></span><div class="who"><b id="name">Régie LED</b><small id="status">Connexion…</small></div>
+  <button id="tv" data-tap="ecrans" aria-label="Afficher ou cacher les écrans">📺</button>
+  <button id="lock" data-tap="verrou" aria-label="Verrouiller l'écran">🔓</button>
+</header>
+<section id="view" hidden>
+  <div class="scr" id="scr-prep" data-tap="agrandir" data-id="prep"><img alt="Préparation"><span class="lb">Préparation</span><em></em></div>
+  <div class="scr out" id="scr-sortie" data-tap="agrandir" data-id="sortie"><img alt="Sortie"><span class="lb">Sortie</span><em></em></div>
+</section>
+<main id="main"></main>
+<footer id="bar" hidden></footer>
+<div id="note" role="status"></div>
+<form id="login" hidden>
+  <img src="/logo.png" alt="">
+  <h1>Code de la télécommande</h1>
+  <p>Il est dans la régie : Réglages → Télécommande. Le plus simple : scanner le QR code.</p>
+  <input id="code" autocomplete="off" autocapitalize="characters" spellcheck="false" minlength="8" maxlength="12" required placeholder="ABCD EFGH" aria-label="Code d'accès">
+  <p id="login-err"></p>
+  <button>Se connecter</button>
+</form>
+<script type="module" src="/telecommande.js"></script>
+</body>
+</html>

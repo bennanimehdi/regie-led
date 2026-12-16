@@ -63,7 +63,7 @@ l'app n'est pas signée Apple + Windows.
 
 ## Diagnostiquer un PC
 
-Mehdi envoie des **journaux** (`data/journaux/*.jsonl`, panneau Santé → « Enregistrer le journal ») et des vidéos par
+Mehdi envoie des **journaux** (`data/journaux/*.jsonl`, panneau Santé → « Fichier à envoyer » : zip avec journaux, `problemes/`, show) et des vidéos par
 WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, écrans + Hz, réglages), puis les `mesure`
 (fps / late / drop par sortie, cpu, batterie) et les `video`/`sante`. Pour une vidéo : extraire des images avec AVFoundation
 (script Swift, ffmpeg absent du Mac) et faire une planche contact.
@@ -131,3 +131,34 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   le binaire de la cible, `afterPack.cjs` vérifie son architecture (`lipo`) ; rien ne se convertit tant qu'une sortie est
   ouverte, l'original n'est jamais touché. En e2e, envoyer l'état à la sortie par `BroadcastChannel` depuis la régie plutôt que
   de simuler un double-clic (les outils de test cliquent parfois à côté ; le double-clic de la médiathèque marche bien).
+- **2026-12-04 — Le rangement effaçait la conversion en cours.** Sur le Mac GitHub (lent), `tidy()` lancé 3 s après le
+  démarrage supprimait le fichier temporaire d'une conversion déjà commencée. Invisible sur un Mac rapide. Règle : tout
+  nettoyage de dossier épargne le travail en cours ; quand un test ne passe qu'en CI, faire afficher l'état complet dans
+  l'erreur avant de chercher (« absente » a donné la cause en un run). Remarque CodeQL déjà connue sur `main` : ne pas
+  réécrire la ligne signalée, sinon elle revient comme nouvelle alerte et bloque la fusion.
+- **2026-12-16 — Version d'essai avant bêta.** Mehdi veut essayer avant de publier. Règle : `npm run package:dir`, copier l'app et une
+  copie de `~/Documents/Régie LED` dans le scratchpad, lancer avec `REGIE_LED_PROFILE` / `REGIE_LED_DIR` ; il a ainsi ses vrais clips sans risque.
+- **2026-12-16 — Nouveau champ du show oublié dans `defaultShow`.** `normalizeShow(null)` rend `defaultShow()` sans le compléter : un show
+  neuf n'avait pas `quick` et la régie ne s'ouvrait plus. Règle : tout nouveau champ va dans `normalizeShow` **et** `defaultShow`.
+- **2026-12-16 — Jauge de marge : essayer avec une vraie charge.** Les tests unitaires passaient, mais l'essai réel (0 à 16 vidéos 4K60) a
+  montré que la batterie écrasait tout et qu'ouvrir la sortie donnait une fausse alerte. Règle : calibrer un indicateur en montant la
+  charge jusqu'à la panne. Seuils de décodage estimés sur M3 Max : à revoir avec un journal du HP (`marge`, `gpuMs`, `vids`).
+- **2026-12-16 — Bouton « ⚑ Problème ».** Un journal sans l'instant du bug ni image oblige à deviner. Règle : commencer l'analyse par les lignes
+  `probleme` et le dossier `problemes/<id>/` (photos d'avant, vidéo d'après). Ne jamais filmer en permanence (charge = saccades), et ne jamais
+  mettre ce zip sur GitHub (dépôt public). La vidéo est à 15 i/s : elle montre une image fausse ou figée, pas les saccades fines (voir `mesure`).
+- **2026-12-16 — Télécommande Wi-Fi.** Règles : ne jamais ouvrir `serve.js` au réseau (seul `remote.js`, liste fermée d'ordres, code) ; un ordre à
+  distance est précis et daté (« éteins », refusé après 3 s), jamais « bascule » ; toute connexion permanente de la régie passe par `127.0.0.1`
+  et non `localhost` (Chrome : 6 connexions par adresse, il en faut pour les vidéos). Nouvel ordre : `cleanOrder` + `remoteRun` + un test.
+- **2026-12-16 — Tests verts mais 11 défauts.** Une relecture indépendante du diff avant la bêta 23 a trouvé des changements du mur par surprise
+  (sortie vidée avant de savoir si l'action était possible, clip effacé alors qu'il était à l'antenne, ordres accumulés pendant une fenêtre de
+  question). Règles : relecture indépendante avant toute bêta ; décider AVANT de modifier `live` ; ne jamais supprimer un clip encore à la sortie ;
+  tester ce que la sortie reçoit (`BroadcastChannel`, message `state`), pas seulement les classes CSS de la régie.
+- **2026-12-16 — Serveur fantôme.** Port 4410 pris → `startServer` appelé deux fois : le premier, refusé, gardait ses minuteries et effaçait la
+  copie de vidéo en cours (« illisible, absente », seulement quand une autre Régie LED était ouverte). Règle : `startServer` ne programme rien
+  et n'écrit rien avant `listen` réussi. Un test « capricieux » a une cause : lire `~/Library/Logs/Régie LED/regie-led.log` avant de relancer.
+- **2026-12-16 — ⚑ muet sur un PC qui rame.** Vert sur le Mac, rouge sur le Windows de GitHub : à 1–2 images/s, `canvas.toBlob` attend un moment
+  calme qui ne vient jamais, et la vidéo attendait derrière les photos : aucune preuve, justement quand il en faut. Règle : essayer tout outil de
+  diagnostic sur une sortie volontairement ralentie (test « une sortie qui rame »). Ne pas relancer un test rouge en CI sans l'avoir reproduit.
+- **2026-12-16 — Alertes CodeQL sur `app.js`.** Ajouter une ligne dans un rendu fait revenir d'anciennes alertes comme nouvelles. Règle : lire le
+  trajet complet (`gh api …/code-scanning/analyses/<id>` en `application/sarif+json`) et valider la donnée à l'entrée (ici la caméra glissée),
+  ne jamais masquer l'alerte ni contourner la protection.
