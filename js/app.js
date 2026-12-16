@@ -672,7 +672,7 @@ const DOC_RE = /\.(pdf|pptx?|ppsx?|docx?|xlsx?)$/i;
 /* ---------- fenêtre en direct & PowerPoint piloté ---------- */
 window.__ledStreams = {};                 // clipId → flux de la fenêtre capturée ; la sortie le relit directement ou par le relais
 const relay = startSender(id => window.__ledStreams[id]);
-const pptState = {};                      // fichier → {pos, total}
+const pptState = new Map();                    // fichier → {pos, total}
 /** Petite fenêtre de choix. Renvoie la valeur du bouton cliqué, ou null si on clique à côté. */
 function ask(title, text, options) {
   return new Promise(resolve => {
@@ -1038,13 +1038,13 @@ async function pptCmd(clip, act) {
     const r = await fetch('/api/ppt/cmd?do=' + act + '&file=' + encodeURIComponent(clip.ppt), { method: 'POST' });
     const j = await r.json();
     if (!r.ok) throw new Error(j.error || 'Commande refusée');
-    pptState[clip.ppt] = { pos: j.pos, total: j.total };
+    pptState.set(clip.ppt, { pos: j.pos, total: j.total });
     if (act === 'open') { clip.cropT = j.cropT; clip.cropB = j.cropB; clip.cropL = j.cropL || 0; clip.cropR = j.cropR || 0; commit(); }   // bandes noires d'une diapositive A4 / 4:3 comprises
     const el = $('#ppt-pos');
     if (el && sel?.kind === 'clip' && sel.id === clip.id) el.textContent = pptLabel(clip);
   } catch (e) { toast(e.message, 'err'); }
 }
-const pptLabel = clip => { const p = pptState[clip.ppt]; return p?.total ? `Diapositive ${p.pos} / ${p.total}` : ''; };
+const pptLabel = clip => { const p = pptState.get(clip.ppt); return p?.total ? `Diapositive ${p.pos} / ${p.total}` : ''; };
 /** Clip PowerPoint actuellement à la sortie (sinon celui qu'on prépare ou qu'on a sélectionné) : c'est lui que pilotent ← →. */
 function activePpt() {
   const pick = layers => show.layers.map(l => show.clips[layers[l.id]?.clipId]).find(c => c?.ppt);
@@ -1059,7 +1059,7 @@ function importPptLive(file) {
     x.onload = () => {
       let r = {}; try { r = JSON.parse(x.responseText); } catch { /* réponse vide */ }
       if (x.status !== 200) { toast(file.name + ' : ' + (r.error || 'ouverture refusée'), 'err'); return resolve(); }
-      pptState[r.file] = { pos: r.pos, total: r.total };
+      pptState.set(r.file, { pos: r.pos, total: r.total });
       addFiles(['ppt:' + r.file]);
       loadMedia().then(renderLib);                       // le PowerPoint apparaît aussi dans la médiathèque
       const clip = M.newClip('screen', { name: baseName(file.name), ppt: r.file, cropT: r.cropT, cropB: r.cropB, cropL: r.cropL || 0, cropR: r.cropR || 0 });
@@ -1385,7 +1385,7 @@ async function renamePpt(name) {
   try {
     const r = await apiRename('ppt', name, to.trim()); let n = 0;
     for (const c of Object.values(show.clips)) if (c.ppt === name) { c.ppt = r.name; if (c.name === baseName(name)) c.name = baseName(r.name); n++; }
-    if (pptState[name]) { pptState[r.name] = pptState[name]; delete pptState[name]; }
+    if (pptState.has(name)) { pptState.set(r.name, pptState.get(name)); pptState.delete(name); }
     renameFileKey('ppt:' + name, 'ppt:' + r.name);
     await loadMedia(); renderLib();
     if (n) { commit(); renderGrid(); renderInspector(); }

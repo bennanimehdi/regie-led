@@ -342,5 +342,11 @@ test('télécommande : activée dans Réglages, le téléphone prépare, envoie,
   await regie.evaluate(() => { globalThis.history.back(); });
   await expect(phone.locator('body')).not.toHaveClass(/off/, { timeout: 15_000 });
   await clip.click({ delay: 700 }); await expect(cell).toHaveClass(/playing/);
+  // Première visite sans QR code : le code est demandé (sans message d'erreur), un code faux est refusé, le bon connecte.
+  await phone.evaluate(() => { globalThis.localStorage.clear(); globalThis.history.replaceState(null, '', '/'); }); await phone.reload();
+  await expect(phone.locator('#login')).toBeVisible(); await expect(phone.locator('#login-err')).toHaveText('');
+  await phone.locator('#code').fill('AAAA AAAA'); await phone.locator('#code').press('Enter'); await expect(phone.locator('#login-err')).toContainText('refusé');
+  await phone.locator('#code').fill(`${info.key.slice(0, 4)} ${info.key.slice(4)}`.toLowerCase()); await phone.locator('#code').press('Enter');
+  await expect(phone.locator('#login')).toBeHidden(); await expect(phone.locator('body')).not.toHaveClass(/off/);
   expect(errors, 'erreurs JavaScript sur le téléphone').toEqual([]); expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
 });

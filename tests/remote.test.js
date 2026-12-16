@@ -39,6 +39,8 @@ test('sans le bon code : aucune donnée, aucun ordre ; le reste du logiciel n\'e
   for (const p of ['/api/etat', '/api/mini/a', '/api/show', '/api/telecommande']) assert.equal((await fetch(lan + p)).status, 401, p);
   for (const p of ['/api/show', '/api/telecommande', '/api/journal']) assert.equal((await phone(p)).status, 404, p);
   for (const p of ['/index.html', '/js/app.js', '/media/x.mp4', '/data/telecommande.json', '/..%2fpackage.json', '/constructor', '/__proto__']) assert.equal((await fetch(lan + p)).status, 404, p);
+  for (let i = 0; i < 20; i++) assert.equal((await fetch(lan + '/api/etat')).status, 401);
+  assert.equal((await phone('/api/mini/a')).status, 404, 'ouvrir la page sans code ne bloque personne');
   for (let i = 0; i < 12; i++) await fetch(lan + '/api/etat', { headers: { 'X-Cle': 'AAAAAAAA' } });
   assert.equal((await phone('/api/mini/a')).status, 429, 'trop d\'essais : même le bon code attend');
   await set({ on: false }); await set({ on: true });                        // remise à zéro pour la suite

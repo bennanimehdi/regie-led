@@ -86,6 +86,7 @@ export function createRemote({ root, dataDir, host = '0.0.0.0', port = PORT }) {
     const ip = req.socket.remoteAddress || '', b = bad.get(ip), now = Date.now();
     if (b && now - b.t > 60000) bad.delete(ip);
     else if (b?.n >= BAD_MAX) { end(res, 429, { error: 'Trop d\'essais : attends une minute.' }); return false; }
+    if (!req.headers['x-cle']) { end(res, 401, { error: 'Code demandé' }); return false; }      // aucun code : première visite, ce n'est pas un essai raté
     const got = crypto.createHash('sha256').update(String(req.headers['x-cle'] || '')).digest(), want = crypto.createHash('sha256').update(conf.key).digest();
     if (conf.key && crypto.timingSafeEqual(got, want)) { bad.delete(ip); return true; }
     if (bad.size > 500) bad.clear();

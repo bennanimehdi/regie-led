@@ -20,12 +20,11 @@ $('#login').addEventListener('submit', e => { e.preventDefault(); key = clean($(
 /* ---------- liaison ---------- */
 async function connect() {
   const me = ++run; ctl?.abort(); const c = ctl = new AbortController(); offset = null; seen = -1e9;
-  if (!key) return login();
   const guard = setTimeout(() => c.abort(), SILENT);       // celui-ci seulement : un ancien délai ne doit pas couper une liaison revenue
   try {
     const r = await fetch('/api/etat', { headers: { 'X-Cle': key }, signal: c.signal, cache: 'no-store' }); clearTimeout(guard);
     if (me !== run) return;
-    if (r.status === 401) { key = ''; store.set('regieCle', ''); return login('Code refusé. Il a peut-être été changé dans la régie.'); }
+    if (r.status === 401) { const err = key && 'Code refusé. Il a peut-être été changé dans la régie.'; key = ''; store.set('regieCle', ''); return login(err); }      // sans code (première visite) : la régie refuse, on le demande
     if (r.status === 429) return login('Trop d\'essais : attends une minute.');
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'refus');
     store.set('regieCle', key); history.replaceState(null, '', '#' + key);       // l'adresse gardée sur l'écran d'accueil contient le code
