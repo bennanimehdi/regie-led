@@ -8,7 +8,9 @@ const root = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-led-leger-')), media =
 execFileSync(need('ffmpeg-static'), ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=25', '-t', '10', '-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '8M', '-pix_fmt', 'yuv420p', path.join(media, 'v0.mp4')]);
 for (let i = 1; i < 27; i++) fs.copyFileSync(path.join(media, 'v0.mp4'), path.join(media, `v${i}.mp4`));
 const app = await _electron.launch({ executablePath: exe, args: SOFT ? ['--use-angle=swiftshader', '--disable-accelerated-video-decode'] : [], env: { ...process.env, REGIE_LED_PROFILE: path.join(root, 'profil'), REGIE_LED_DIR: path.join(root, 'Régie LED') }, timeout: 90000 });
-const sleep = ms => new Promise(r => setTimeout(r, ms)), errs = [], say = (...a) => console.log(`[${label}]`, ...a);
+const sleep = ms => new Promise(r => setTimeout(r, ms)), errs = [], t00 = Date.now(), say = (...a) => console.log(`[${label}] ${Math.round((Date.now() - t00) / 1000)} s ·`, ...a);
+// Un PC à bout ne répond plus du tout : on s'arrête là, en gardant les mesures déjà écrites.
+setTimeout(() => { say('ARRÊT : durée maximale atteinte'); try { app.process().kill(); } catch { /* déjà fermée */ } process.exit(1); }, (+process.env.DUREE || 420) * 1000).unref();
 try {
   const r = await app.firstWindow(); r.setDefaultTimeout(120000); r.on('pageerror', e => errs.push('régie ' + e.message)); await r.waitForSelector('#grid'); await sleep(1500);
   await r.evaluate(async () => {
@@ -31,15 +33,21 @@ try {
     await w.evaluate(count);
   };
   const ready = (id, c) => W[id].evaluate(c => { const e = globalThis.__eng; return e.layers().filter((l, i) => { const x = e.rt[l.id], s = x?.cur && e.sources.get(x.cur.sid || x.cur.clipId); return s?.src.ready && s.src.clip.name === 'v' + (c * 9 + i); }).length; }, c);
+  const mesure = async name => {
+    const pages = [['régie', r], ...Object.entries(W)], t0 = Date.now(), ms = +process.env.MESURE || 5000;
+    await Promise.all(pages.map(([, p]) => p.evaluate(() => { globalThis.__n = 0; globalThis.__m = 0; globalThis.__q = globalThis.__eng ? [...globalThis.__eng.sources.values()].filter(e => e.src.v).map(e => [e.src.v, e.src.v.getVideoPlaybackQuality().totalVideoFrames]) : []; }))); await sleep(ms);
+    const R = await Promise.all(pages.map(async ([n, p]) => { const x = await p.evaluate(() => [globalThis.__n, Math.round(globalThis.__m), globalThis.__q.filter(([v]) => !v.paused).map(([v, a]) => v.getVideoPlaybackQuality().totalVideoFrames - a)]); const s = (Date.now() - t0) / 1000; return `${n} ${(x[0] / s).toFixed(1)} i/s (pire ${x[1]} ms${x[2].length ? `, ${x[2].length} vidéos à ${(x[2].reduce((a, b) => a + b, 0) / x[2].length / s).toFixed(0)} i/s` : ''})`; }));
+    const cpu = await app.evaluate(({ app }) => app.getAppMetrics().map(m => `${m.type} ${Math.round(m.cpu.percentCPUUsage)}`).join(', ')); say(name, '\n      ' + R.join(' · ') + '\n      processeur (% d\'un cœur ou du total selon le système) :', cpu);
+  };
   const step = async (name, ids) => {
     for (const id of ids) await open(id);
-    const all = Object.keys(W), full = all.filter(i => i === 'main' || i === 'salle'), T = [];
-    for (const c of [0, 1, 2, 0]) { const t = Date.now(); await r.evaluate(c => document.querySelector(`#grid .g-col[data-col="${c}"]`).click(), c); let k; do { await sleep(50); k = await Promise.all(full.map(i => ready(i, c))); } while (k.some(n => n < 9) && Date.now() - t < 40000); T.push(k.some(n => n < 9) ? `>40000 (${k.join('+')} prêtes)` : Date.now() - t); await sleep(1500); }
-    const pages = [['régie', r], ...all.map(i => [i, W[i]])], t0 = Date.now(); await Promise.all(pages.map(([, p]) => p.evaluate(() => { globalThis.__n = 0; globalThis.__m = 0; globalThis.__q = globalThis.__eng ? [...globalThis.__eng.sources.values()].filter(e => e.src.v).map(e => [e.src.v, e.src.v.getVideoPlaybackQuality().totalVideoFrames]) : []; }))); await sleep(6000);
-    const R = await Promise.all(pages.map(async ([n, p]) => { const x = await p.evaluate(() => [globalThis.__n, Math.round(globalThis.__m), globalThis.__q.filter(([v]) => !v.paused).map(([v, a]) => v.getVideoPlaybackQuality().totalVideoFrames - a)]); const s = (Date.now() - t0) / 1000; return `${n} ${(x[0] / s).toFixed(1)} i/s (pire ${x[1]} ms${x[2].length ? `, ${x[2].length} vidéos à ${(x[2].reduce((a, b) => a + b, 0) / x[2].length / s).toFixed(0)} i/s` : ''})`; }));
-    say(name, '· vidéos prêtes en', T.join(', '), 'ms\n     ', R.join(' · '));
+    const full = Object.keys(W).filter(i => i === 'main' || i === 'salle');
+    for (const c of [0, 1, 2]) { const t = Date.now(); await r.evaluate(c => document.querySelector(`#grid .g-col[data-col="${c}"]`).click(), c); let k; do { await sleep(50); k = await Promise.all(full.map(i => ready(i, c))); } while (k.some(n => n < 9) && Date.now() - t < 20000); say(name, `· colonne ${c + 1} :`, k.some(n => n < 9) ? `pas finie en 20 s (${k.join('+')} prêtes)` : `9 vidéos prêtes en ${Date.now() - t} ms`); await sleep(1500); }
+    await mesure(name);
   };
-  await step('1 sortie', ['main']); await step('2 sorties', ['salle']); await step('4 sorties', ['zone', 'retour']);
+  await mesure('régie seule'); await open('main'); await sleep(1500); await mesure('1 sortie vide');
+  await r.evaluate(() => document.querySelector('#grid .cell[data-clip]').click()); await sleep(3000); await mesure('1 sortie, 1 vidéo');
+  await step('1 sortie, 9 vidéos', []); await step('2 sorties', ['salle']); await step('4 sorties', ['zone', 'retour']);
   say('erreurs', errs.length, errs.slice(0, 4));
 } catch (e) { say('INTERROMPU', e.message.slice(0, 500), errs.slice(0, 4)); process.exitCode = 1; }
 finally { await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(w => w.destroy())).catch(() => {}); await app.close().catch(() => {}); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 }); }
