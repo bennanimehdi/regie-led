@@ -250,6 +250,8 @@ fois** vers le serveur local, pour toutes les fenêtres (régie et sorties). Deu
   Le serveur répond maintenant par **morceaux de 4 Mo** (`RANGE_CHUNK` ; `REGIE_LED_RANGE_CHUNK=0` pour revenir à l'ancien
   comportement en essai) : chaque requête rend sa connexion en quelques millisecondes. Mesuré : une vidéo démarre sur le mur en
   0,2 à 0,8 s dans tous les cas.
+- **l'application de bureau lève cette limite** pour le serveur local (`ignore-connections-limit`) : avec 9 vidéos par scène et deux sorties,
+  l'attente la plus longue passe de 8 s à 0,03 s. Dans Chrome, la limite de 6 reste.
 
 À chaque enregistrement, le serveur garde une copie datée dans `data/backups/show-AAAAMMJJ-HHMM.json` (une par minute au plus, les 60
 dernières), en plus de `data/show.json.bak` (l'état juste avant la dernière écriture). Pour revenir en arrière : arrêter la régie,
@@ -376,6 +378,9 @@ montre au conférencier ce qui le concerne, **en entier**.
   (coin en bas à droite pour la taille). Il a son propre dessin à la taille du cadre, avec le même départ et la même pause que sur le mur.
 - **Affiche de repos** : quand aucun fichier R ne passe, le retour montre l'image ou la vidéo choisie dans la carte de la sortie
   (« Écran noir » sinon), même si elle n'est pas dans la grille. Son **Remplissage** se choisit juste en dessous (Étirer par défaut, Remplir, Ajuster).
+- **Noir** : le bouton « Noir » éteint toutes les sorties, écran retour et chrono compris (il continue de compter). Le curseur général ne règle que le mur.
+- **Une seule sortie** : la flèche **▾** à côté de « Noir » (dès qu'il y a deux sorties), ou « Éteindre / Rallumer » dans l'onglet Outputs,
+  éteint ou rallume une sortie à part. Un nouvel appui sur « Noir » les remet toutes ensemble.
 
 Réglages de la sortie dans le show : `mode: 'retour'`, `timer: {x, y, w, h}` (fractions de l'écran depuis le haut à gauche),
 `idle: {src, type, name}`, `idleFit` ; sur le clip : `retour: true`. Rendu : `Engine.presentRetour` (`retourPick`, `retourIdle`).

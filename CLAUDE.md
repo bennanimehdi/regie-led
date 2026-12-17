@@ -162,3 +162,21 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-16 — Alertes CodeQL sur `app.js`.** Ajouter une ligne dans un rendu fait revenir d'anciennes alertes comme nouvelles. Règle : lire le
   trajet complet (`gh api …/code-scanning/analyses/<id>` en `application/sarif+json`) et valider la donnée à l'entrée (ici la caméra glissée),
   ne jamais masquer l'alerte ni contourner la protection.
+- **2026-12-17 — Banc d'essai 30 vidéos 4K (`docs/banc-essai.md`).** La régie décodait les vidéos du mur une 2e fois pour ses aperçus : le mur
+  n'en recevait plus que 40 %. Règle : tester une scène lourde en comptant les images vraiment décodées par vidéo
+  (`getVideoPlaybackQuality`), comparées à une page nue ; les images/s de la sortie restent belles pendant que les vidéos rament.
+- **2026-12-17 — Relire une image WebGL bloque.** `readPixels`, tampon + fence, `VideoFrame.copyTo` : 30 ms d'attente chacun dans la sortie. Règle :
+  toute copie du mur part dans un fil séparé (`mirror-worker.js`, 0,1 ms), et tout ajout dans la sortie se mesure avant / après.
+- **2026-12-17 — Santé.** Pertes d'images à vitesse 2× ≠ manque de puissance ; 80 images/s sur un écran 120 Hz = fluide ; un PC bloqué à 30 depuis
+  l'ouverture paraissait « fluide » (référence tirée de ses propres mesures). Règle : seuils dans `js/health.js`, chaque fausse alerte ou panne
+  manquée devient un cas de `tests/health.test.js` (un vrai journal y est rejoué), et le texte n'accuse jamais un autre logiciel sans preuve.
+- **2026-12-17 — Un message cachait les clips.** L'alerte rouge avalait les clics sur la grille pendant 7 s. Règle : un message ne capte jamais
+  la souris ; un « clic impossible » dans un essai est d'abord un bug de la régie à chercher, pas un essai capricieux.
+- **2026-12-17 — Quatre sorties = quatre fois toutes les vidéos.** Une sortie « zone » ou « retour » décodait tout le mur pour n'en montrer qu'un
+  clip. Règle : `eng.only` + `skipped()` ; toute source ouverte hors de `launch` passe par `sourceOf` (sinon elle ne démarre pas au bon endroit).
+  Le moteur de la régie dessine plusieurs sorties par image dans l'onglet Outputs : penser à ce cas pour tout ce qui compte les images.
+  Avant une bêta, lancer aussi `node scripts/banc-sorties.mjs`.
+- **2026-12-17 — 428 vraies vidéos de Mehdi : une 720p attendait 10 s.** Les essais avec des 4K fabriquées ne le voyaient pas : 9 vidéos par scène
+  sur deux sorties remplissaient les 6 connexions de Chromium (`ignore-connections-limit` dans `main.js` règle l'app ; Chrome seul garde la limite).
+  Règle : essayer aussi avec beaucoup de fichiers ordinaires ; devant un démarrage lent, mesurer d'abord l'attente avant l'envoi (CDP, `timing.sendStart`).
+  Un compteur ajouté pour diagnostiquer peut se tromper (réponses déjà fermées comptées ouvertes) : le vérifier avant de conclure.

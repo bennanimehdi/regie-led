@@ -131,7 +131,27 @@ jobs:
     if: always()
     needs: [syntaxe-lint, tests, securite, codeql, application]
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
     steps:
+      # Le résultat résumé (needs) ne suffit pas : un essai Mac abandonné par GitHub faute de machine (« cancelled ») a déjà été
+      # compté comme réussi (run 49827400649). On relit donc chaque essai un par un.
+      - name: Chaque essai a vraiment réussi
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ATTENDUS: ${{ inputs.sans_mac && 7 || 8 }}
+        run: |
+          # GitHub publie parfois le résultat d'un essai quelques secondes après sa fin : on relit jusqu'à 6 fois.
+          for i in 1 2 3 4 5 6; do
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" --jq '.jobs[] | select(.name | test("G[1-4] · ")) | [(.conclusion // "pas fini"), .name] | @tsv' > essais.tsv
+            grep -q '^pas fini' essais.tsv || break
+            sleep 10
+          done
+          cat essais.tsv
+          if grep -qv '^success' essais.tsv || [ "$(wc -l < essais.tsv)" -lt "$ATTENDUS" ]; then
+            echo "::error title=Quality gate refusée::Un essai n'a pas réussi ou n'a pas tourné (liste ci-dessus). Essai abandonné par GitHub : relancer ce seul essai."
+            exit 1
+          fi
       - name: Toutes les gates doivent être vertes
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
         run: |

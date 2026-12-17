@@ -1,6 +1,8 @@
 /* Régie LED — interface de régie (fenêtre de contrôle).
  * Principe : on modifie `show` (ce qui est enregistré) ou `live` (ce qui joue), puis commit() :
  * l'état part vers la fenêtre de sortie (BroadcastChannel) et le show est enregistré sur le serveur local. */
+import { ecoStep, MIRROR_CHANNEL } from './mirror.js';
+import { newHealth, outHealth, machineHealth, dropLevel, realDrops } from './health.js';
 import { Engine } from './engine.js';
 import * as M from './model.js';
 import { newMargin, marginStep } from './margin.js';
@@ -225,7 +227,22 @@ function launchColumn(col, direct = false) {
   if (toLive) { commit(false); if (prepOn) syncPrep(); renderScenes(); }
   updatePlaying();
 }
-function toggleBlackout() { live.blackout = !live.blackout; commit(false); updateTop(); }
+/** « Noir » général : toutes les sorties ensemble, sans exception. */
+function setBlackout(on) { live.blackout = on; live.dark = {}; commit(false); updateTop(); }
+function toggleBlackout() { setBlackout(!live.blackout); }
+/** Une seule sortie : la rallumer pendant le noir, ou l'éteindre pendant que les autres jouent. */
+function setOutDark(id, on) { if (!show.outputs.some(o => o.id === id)) return; M.setDark(show, live, id, on); commit(false); updateTop(); }
+const darkSome = () => show.outputs.some(o => M.isDark(live, o.id) !== M.isDark(live, 'main'));
+/** Menu ▾ à côté de « Noir » et boutons de l'onglet Outputs : l'état de chaque sortie. */
+function renderDark() {
+  const many = show.outputs.length > 1, more = $('#blackout-more'), m = $('#dark-menu'), b = $('#blackout');
+  more.hidden = !many; if (!many) m.hidden = true;
+  const off = show.outputs.filter(o => M.isDark(live, o.id)), mix = off.length > 0 && off.length < show.outputs.length;
+  b.classList.toggle('on', off.length > 0 && !mix); b.classList.toggle('part', mix);
+  b.title = mix ? `Éteintes : ${off.map(o => o.name).join(', ')}. Clic (ou touche B) : ${live.blackout ? 'tout rallumer' : 'tout éteindre'}` : 'Écran noir sur toutes les sorties (touche B)';
+  m.innerHTML = '<p class="note">Allumer ou éteindre une seule sortie</p>' + show.outputs.map(o => { const d = M.isDark(live, o.id); return `<button data-dark="${esc(o.id)}" class="${d ? 'off' : ''}"><i></i><span>${esc(o.name)}</span><b>${d ? 'Éteinte' : 'Allumée'}</b></button>`; }).join('');
+  for (const x of $$('#view-outputs [data-act="out-dark"]')) { const d = M.isDark(live, x.dataset.out); x.classList.toggle('danger', d); x.textContent = d ? 'Rallumer' : 'Éteindre'; }
+}
 /** Son de sortie coupé / rétabli (toutes les sources, toutes les sorties) ; l'image ne bouge pas. */
 function toggleAudioMute() {
   live.mute = !live.mute; commit(false); updateTop();
@@ -1119,8 +1136,9 @@ async function importDoc(file) {
   return j;
 }
 async function uploadFiles(files) {
-  const done = [], docs = [];
-  for (const [i, f] of [...files].entries()) {
+  files = [...files];                                      // copie : la liste du sélecteur se vide pendant l'import (« 188/0 »)
+  const done = [], docs = [], bad = [];
+  for (const [i, f] of files.entries()) {
     try {
       if (/\.pp(tx?|sx?)$/i.test(f.name) && await ask('Importer « ' + f.name + ' »', 'Comment veux-tu afficher ce PowerPoint ?', [
         { value: 'live', label: 'En direct', hint: 'PowerPoint joue la présentation : animations, transitions et vidéos intégrées. PowerPoint doit rester ouvert.' },
@@ -1130,7 +1148,7 @@ async function uploadFiles(files) {
         toast(/\.pdf$/i.test(f.name) ? `Lecture de « ${f.name} »…` : `Conversion de « ${f.name} »… L'application Office va s'ouvrir un instant ; cela peut prendre une minute.`, 'wait');
         docs.push(await importDoc(f));
       } else done.push(await uploadOne(f, p => toast(`Import ${i + 1}/${files.length} — ${Math.round(p * 100)} %`)));
-    } catch (e) { toast(f.name + ' : ' + e.message, 'err'); }
+    } catch (e) { bad.push(f.name); toast(f.name + ' : ' + e.message, 'err'); }
   }
   addFiles([...done.map(d => d?.name), ...docs.map(d => d?.id && fileKeyDoc(d))]);
   await loadMedia(); renderLib();
@@ -1139,6 +1157,8 @@ async function uploadFiles(files) {
   // Un document va dans la médiathèque (rien dans la grille) : on le pose ensuite où on veut, comme un média.
   const okDocs = docs.filter(d => d?.id);
   if (okDocs.length) toast(okDocs.length > 1 ? `${okDocs.length} documents ajoutés à la médiathèque : glisse-les sur une case ou une forme.` : `« ${baseName(okDocs[0].name)} » (${okDocs[0].pages} page${okDocs[0].pages > 1 ? 's' : ''}) ajouté à la médiathèque : glisse-le sur une case ou une forme.`);
+  // À la fin, sinon la suite de l'import efface le message du fichier refusé avant qu'on l'ait lu.
+  if (bad.length && files.length > 1) toast(`${done.length + okDocs.length} fichier${done.length + okDocs.length > 1 ? 's importés' : ' importé'}, ${bad.length} refusé${bad.length > 1 ? 's' : ''} : ${bad.slice(0, 4).join(', ')}${bad.length > 4 ? '…' : ''}. Formats acceptés : mp4, mov, webm, images et documents.`, 'err');
   return done.map(d => media.find(m => m.name === d.name)).filter(Boolean);
 }
 function clipFromMedia(m) {
@@ -1880,7 +1900,7 @@ function updatePlaying() {
     <div class="mon-btns"><button class="btn sm" data-act="stop-all">■ Tout arrêter</button>
     <label class="chk" title="Affiche la barre Formes (ajouter, dessiner, fusionner des formes) sous les écrans"><input type="checkbox" id="shapebar-on"${shapeBarOn ? ' checked' : ''}> Formes</label>
     <label class="chk" title="Préparation et Sortie n'affichent que la partie de la composition où sont tes écrans (sans le noir autour). Ce qui part vers le mur ne change pas."><input type="checkbox" id="crop-on"${cropOn ? ' checked' : ''}> Recadrer</label></div>`;
-  $('#mon-tag').textContent = live.test ? 'MIRE' : live.blackout ? 'NOIR' : '';
+  $('#mon-tag').textContent = live.test ? 'MIRE' : M.isDark(live, monOut) ? 'NOIR' : '';
   applyShapeBar(); renderOutSel();
 }
 /** Écran « Sortie » de la régie : avec plusieurs sorties, un petit menu choisit laquelle on regarde (la LED par défaut). */
@@ -2048,7 +2068,7 @@ function bindGrid() {
     if (act === 'take') take();
     if (act === 'tr-fade' || act === 'tr-cut') { show.take = { ...(show.take || { dur: 0.5 }), mode: act === 'tr-cut' ? 'cut' : 'fade' }; commit(); updatePlaying(); }
   });
-  $('#mon-outsel')?.addEventListener('change', e => { monOut = e.target.value; renderOutSel(); });
+  $('#mon-outsel')?.addEventListener('change', e => { monOut = e.target.value; renderOutSel(); updateTop(); });
   $('#mon-side').addEventListener('change', e => {
     if (e.target.id === 'tr-mode') { show.take = { ...(show.take || { dur: 0.5 }), mode: e.target.value }; commit(); updatePlaying(); return; }   // transition de « Envoyer »
     if (e.target.id === 'tr-dur') {                          // durée du fondu de « Envoyer »
@@ -2687,10 +2707,10 @@ function fitTop() {
 function updateTop() {
   requestAnimationFrame(fitTop);
   const sn = $('#show-name'); if (sn) { sn.textContent = show.name || 'Show'; sn.title = `Show en cours : « ${show.name || 'Show'} » (nom modifiable dans Réglages → Show)`; }
-  $('#blackout').classList.toggle('on', !!live.blackout);
+  renderDark();
   const am = $('#audio-mute'); if (am) { am.classList.toggle('on', !!live.mute); am.innerHTML = live.mute ? '🔇<span class="lbl"> Muet</span>' : '🔊<span class="lbl"> Son</span>'; am.title = live.mute ? 'Son de sortie coupé : clic pour le rétablir' : 'Couper tout le son de sortie (vidéos, sources en direct), sans toucher à l\'image'; }
   $('#mic').classList.toggle('on', micOn);
-  $('#mon-tag').textContent = live.test ? 'MIRE' : live.blackout ? 'NOIR' : '';
+  $('#mon-tag').textContent = live.test ? 'MIRE' : M.isDark(live, monOut) ? 'NOIR' : '';
   if (document.activeElement !== $('#bpm')) $('#bpm').value = show.bpm;
   $('#master').value = show.master.opacity;
 }
@@ -2750,13 +2770,14 @@ async function openOutput(id = 'main') {
 function deleteOutput(id) {
   const o = show.outputs.find(x => x.id === id); if (!o || o.id === 'main') return;
   if (!confirm(`Supprimer la sortie « ${o.name} » ?\n\nSa fenêtre se ferme si elle est ouverte ; l'écran qui l'affichait devient libre.`)) return;
-  show.outputs = show.outputs.filter(x => x.id !== o.id); delete outInfos[o.id]; if (monOut === o.id) monOut = 'main';
+  show.outputs = show.outputs.filter(x => x.id !== o.id); delete outInfos[o.id]; if (live.dark) delete live.dark[o.id]; M.setDark(show, live, 'main', M.isDark(live, 'main')); if (monOut === o.id) monOut = 'main';
   bc.postMessage({ t: 'close', out: o.id });                                   // la fenêtre de cette sortie se ferme d'elle-même
   try { window.regieDesktop?.setOutputDisplay?.(o.id, 'auto'); } catch { /* ancienne version */ }   // oublie l'écran choisi pour elle
   if (!window.regieDesktop) try { const w = window.open('', 'regie-led-sortie-' + o.id); if (w && w !== window) w.close(); } catch { /* hors d'atteinte */ }
   commit(); renderGrid(); renderInspector(); updatePlaying();
   if (tab === 'reglages') renderSettings();
   if (tab === 'outputs') renderOutputsView();
+  updateTop();
   toast(`Sortie « ${o.name} » supprimée.`);
 }
 function updateOutStatus() {
@@ -2787,7 +2808,7 @@ function updateOutStatus() {
 /* Marge avant saccades (js/margin.js) : estimation de la réserve qui reste, avec la cause et quoi faire. */
 const marginSt = newMargin(); let margin = null;
 function marginUpdate(outs) {
-  margin = marginStep(marginSt, { machine, outs: outs.filter(x => x.r).map(({ o, r }) => ({ name: o.name, fps: r.inf.fps, ref: r.ref, late: r.h.late, dropped: r.h.dropped, gpuMs: r.h.gpuMs, workMs: r.h.workMs, hidden: r.h.hidden, vids: r.h.vids })) });
+  margin = marginStep(marginSt, { machine, outs: outs.filter(x => x.r).map(({ o, r }) => ({ name: o.name, fps: r.inf.fps, ref: r.ref, late: r.h.late, dropped: dropLevel(r.h) === 'ok' ? 0 : realDrops(r.h), gpuMs: r.h.gpuMs, workMs: r.h.workMs, hidden: r.h.hidden, stuck: r.h.stuck, vids: r.h.vids })) });
   if (margin?.alert) toast(`⚠ Marge ${margin.label} avant saccades : ${margin.cause}. À faire : ${margin.advice}.`, 'err');
 }
 function marginHtml() {
@@ -2801,46 +2822,29 @@ function marginHtml() {
  * Chaque fenêtre de sortie mesure sa fluidité (images en retard, images de vidéo perdues, vidéos lourdes, mémoire) ;
  * l'application de bureau donne aussi processeur, mémoire totale et chaleur. Vert = tout va bien, orange = à surveiller,
  * rouge = ça risque de couper. Les changements d'état sont notés dans un journal (heure + cause). */
-const healthHist = {}, healthLog = []; let healthLevel = 'ok', machine = null, machineAt = 0, regieFrames = 0, regieFps = 0, regieFpsT = performance.now();
-function healthOf(o) {
+const healthSt = {}, healthNow = {}, healthLog = []; let healthToastAt = 0, healthLevel = 'ok', machine = null, machineAt = 0, regieFrames = 0, regieFps = 0, regieFpsT = performance.now();
+/** Sortie encore ouverte, même si elle ne donne plus signe de vie depuis quelques secondes (gel) : ni fermée proprement, ni disparue
+ *  (l'application connaît ses fenêtres), ni muette depuis plus d'une minute. */
+function outAlive(id) {
+  if (outIsOpen(id)) return true;
+  if (machine?.outHz && !(id in machine.outHz)) return false;
+  return Date.now() - (id === 'main' ? outSeen : outInfos[id]?.seen || 0) < 60000;
+}
+/** Nouvelle seconde de mesure d'une sortie (règles et seuils : health.js). Les autres affichages lisent healthNow. */
+function healthStep(o) {
   const inf = o.id === 'main' ? outInfo : outInfos[o.id];
-  if (!outIsOpen(o.id) || !inf) return null;
-  const h = inf.health || {}, hist = (healthHist[o.id] ||= []);
-  hist.push(inf.fps || 0); if (hist.length > 300) hist.shift();
-  let ref = Math.max(30, [...hist].sort((a, b) => a - b)[Math.floor(hist.length * 0.9)] || 60);      // fréquence habituelle de cet écran
-  const hz = machine?.outHz?.[o.id] || 0;           // fréquence réelle de l'écran de sortie (application de bureau)
-  if (hz >= 20) ref = Math.min(ref, hz);            // un écran à 30 Hz ne montre que 30 images/s : ne pas en réclamer plus
-  const why = [];
-  let lvl = 'ok';
-  const up = (l, msg) => { why.push(msg); if (l === 'bad' || lvl === 'ok') lvl = l; };
-  if (h.hidden) up('warn', 'fenêtre cachée ou réduite : le navigateur la ralentit');
-  else {
-    if (inf.fps < ref * 0.6) up('bad', `${inf.fps} images/s au lieu de ${ref}`); else if (inf.fps < ref * 0.85) up('warn', `${inf.fps} images/s au lieu de ${ref}`);
-    if (h.late >= 6) up('bad', `${h.late} saccades par seconde`); else if (h.late >= 2) up('warn', `${h.late} saccades par seconde`);
-    if (h.dropped >= 10) up('bad', `${h.dropped} images de vidéo perdues par seconde`); else if (h.dropped >= 2) up('warn', `${h.dropped} images de vidéo perdues par seconde`);
-    // Gel d'un instant alors qu'aucune vidéo ne joue (vu 15 fois sur le HP) : le décodage n'y est pour rien.
-    if (lvl !== 'ok' && !h.videos) why.push('aucune vidéo ne joue : ralentissement passager de l\'ordinateur (Windows, pilote ou autre logiciel)');
-    if (lvl !== 'ok' && h.videos > 0 && machine?.hwDecode === false && (h.dropped >= 2 || inf.fps < ref * 0.85))
-      why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
-  }
-  if (hz >= 20 && hz < 50) up(lvl === 'ok' ? 'warn' : lvl, `écran de sortie réglé à ${hz} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`);
-  if (h.heavy?.length) up(lvl === 'ok' ? 'warn' : lvl, 'vidéo plus grande que du 1080p : ' + h.heavy.join(', '));
-  return { lvl, why, inf, h, ref };
+  if (!outAlive(o.id) || !inf) { delete healthSt[o.id]; return (healthNow[o.id] = null); }
+  // Plus de nouvelles sans avoir été fermée : c'est un gel, pas une fermeture. L'état est gardé, pour ne pas repartir en « ouverture ».
+  if (!outIsOpen(o.id)) return (healthNow[o.id] = { lvl: 'bad', ref: 60, why: ['la fenêtre de sortie ne répond plus : image figée'], inf: { ...inf, fps: 0 }, h: { late: 9, videos: 0, vids: [] } });
+  const h = inf.health || {}, st = (healthSt[o.id] ||= newHealth());
+  return (healthNow[o.id] = { ...outHealth(st, { fps: inf.fps, h, hz: machine?.outHz?.[o.id] || 0, hwDecode: machine?.hwDecode }), inf, h });
 }
 async function healthMachine() {
   if (!window.regieDesktop?.metrics || Date.now() - machineAt < 2000) return;
   machineAt = Date.now();
   try { machine = await window.regieDesktop.metrics(); } catch { machine = null; }
 }
-function healthMachineLevel() {
-  if (!machine) return { lvl: 'ok', why: [] };
-  const why = []; let lvl = 'ok';
-  const up = (l, msg) => { why.push(msg); if (l === 'bad' || lvl === 'ok') lvl = l; };
-  if (machine.thermal === 'critical') up('bad', 'ordinateur très chaud : il se bride'); else if (machine.thermal === 'serious') up('warn', 'ordinateur chaud : il commence à se brider');
-  if (machine.onBattery) up('warn', 'ordinateur sur batterie : il se bride pour économiser (branche le chargeur pendant le show)');
-  if (machine.mem > 6000) up('bad', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`); else if (machine.mem > 3500) up('warn', `Régie LED utilise ${(machine.mem / 1024).toFixed(1)} Go de mémoire`);
-  return { lvl, why };
-}
+const healthMachineLevel = () => machineHealth(machine);
 /* Aperçus allégés : quand la régie n'arrive plus à suivre l'écran (moins de 45 images/s pendant 3 s — HP à puce Intel seule :
  * 30 i/s et images saccadées), les aperçus (Préparation, Sortie, Mapping, Scène 3D) ne sont redessinés qu'une image sur deux.
  * La carte graphique, partagée avec la fenêtre de sortie, respire ; le mur n'est pas touché. Nouvel essai sans allègement au
@@ -2857,7 +2861,7 @@ function healthUpdate() {
   regieFps = Math.round(regieFrames * 1000 / Math.max(1, performance.now() - regieFpsT)); regieFrames = 0; regieFpsT = performance.now();
   previewLoad();
   healthMachine();
-  const outs = show.outputs.map(o => ({ o, r: healthOf(o) })), mach = healthMachineLevel();
+  const outs = show.outputs.map(o => ({ o, r: healthStep(o) })), mach = healthMachineLevel();
   marginUpdate(outs);
   const low = margin && margin.level !== 'ok';                                  // marge faible : orange, même si tout est encore fluide
   const all = [...outs.filter(x => x.r).map(x => x.r.lvl), mach.lvl, low ? 'warn' : 'ok'], lvl = all.includes('bad') ? 'bad' : all.includes('warn') ? 'warn' : 'ok';
@@ -2865,7 +2869,7 @@ function healthUpdate() {
     const cause = [...outs.filter(x => x.r && x.r.lvl !== 'ok').map(x => x.o.name + ' : ' + x.r.why.join(', ')), ...mach.why, ...(low ? [`marge ${margin.label} (${margin.pct} %) : ${margin.cause}`] : [])].join(' · ') || 'tout est revenu à la normale';
     healthLog.unshift({ t: Date.now(), lvl, cause }); healthLog.length = Math.min(healthLog.length, 100);
     jrAdd('sante', { lvl, cause });
-    if (lvl === 'bad') toast('⚠ Santé : ' + cause, 'err');
+    if (lvl === 'bad' && Date.now() - healthToastAt > 60000) { healthToastAt = Date.now(); toast('⚠ Santé : ' + cause, 'err'); }      // une fois par minute au plus : l'indicateur, lui, reste rouge
     healthLevel = lvl;
   }
   const b = $('#health');
@@ -2876,13 +2880,13 @@ function healthUpdate() {
   if (!$('#health-panel').hidden) renderHealthPanel(outs, mach);
 }
 function renderHealthPanel(outs, mach) {
-  outs ||= show.outputs.map(o => ({ o, r: healthOf(o) })); mach ||= healthMachineLevel();
+  outs ||= show.outputs.map(o => ({ o, r: healthNow[o.id] })); mach ||= healthMachineLevel();
   const LBL = { ok: 'fluide', warn: 'à surveiller', bad: 'risque de coupure' };
-  const spark = id => { const h = healthHist[id] || [], max = Math.max(60, ...h); return `<svg class="hp-spark" viewBox="0 0 300 30" preserveAspectRatio="none"><polyline points="${h.map((v, i) => `${i},${30 - v / max * 28}`).join(' ')}"/></svg>`; };
+  const spark = id => { const h = healthSt[id]?.hist || [], max = Math.max(60, ...h); return `<svg class="hp-spark" viewBox="0 0 300 30" preserveAspectRatio="none"><polyline points="${h.map((v, i) => `${i},${30 - v / max * 28}`).join(' ')}"/></svg>`; };
   $('#health-panel').innerHTML = `<div class="hp-h"><b>Santé</b><button class="x" data-act="health-close" title="Fermer">✕</button></div>
     ${marginHtml()}
     ${outs.map(({ o, r }) => `<div class="hp-out ${r ? r.lvl : 'off'}"><div class="hp-row"><i></i><b>${esc(o.name)}</b><span>${r ? LBL[r.lvl] : 'fenêtre fermée'}</span></div>
-      ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}` : ''}</div>`).join('')}
+      ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}${r.info ? `<p class="hp-why">${esc(r.info)}</p>` : ''}` : ''}</div>`).join('')}
     <div class="hp-out ${mach.lvl}"><div class="hp-row"><i></i><b>Ordinateur</b><span>${machine ? LBL[mach.lvl] : 'disponible dans l\'application Régie LED'}</span></div>
       ${machine ? `<div class="hp-num"><span title="Régie LED seule / tout l'ordinateur">processeur <b>${machine.cpu} %</b>${machine.sysCpu != null ? ` (ordinateur ${machine.sysCpu} %)` : ''}</span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés (vidéos figées dans les aperçus, la sortie joue normalement)' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
     <div class="hp-log"><b>Journal</b>${healthLog.length ? healthLog.slice(0, 15).map(e => `<div class="${e.lvl}"><time>${new Date(e.t).toLocaleTimeString('fr-FR')}</time> ${esc(e.cause)}</div>`).join('') : '<div class="ok">Rien à signaler depuis l\'ouverture de la régie.</div>'}</div>
@@ -2936,7 +2940,7 @@ function jrOutEvents(m) { for (const [t, msg] of m.ev || []) jr.q.push({ t: new 
 /** Ce qu'il y a sous un clic : bouton, case de clip, onglet… en quelques mots. */
 function jrDescribe(el) {
   const cell = el.closest('.cell[data-clip]');
-  if (cell) { const c = show.clips[cell.dataset.clip]; return 'clip « ' + (c?.name || cell.dataset.clip) + ' »' + (el.closest('.cell') === el ? '' : ' (' + (el.title || el.textContent || '').trim().slice(0, 30) + ')'); }
+  if (cell) { const c = show.clips[cell.dataset.clip]; return 'clip « ' + (c ? clipLabel(c) : cell.dataset.clip) + ' »' + (el.closest('.cell') === el ? '' : ' (' + (el.title || el.textContent || '').trim().slice(0, 30) + ')'); }
   const b = el.closest('button, a, [data-act], [data-tab], label, select, input, .g-col, [role="button"], li, .np');
   if (!b) return null;
   const txt = (b.getAttribute('aria-label') || b.textContent || b.title || b.value || '').replace(/\s+/g, ' ').trim().slice(0, 50);
@@ -2944,8 +2948,8 @@ function jrDescribe(el) {
 }
 function jrLiveSummary() {
   try {
-    const L = Object.entries(live.layers || {}).filter(([, v]) => v?.clipId).map(([l, v]) => `${show.layers.find(x => x.id === l)?.name || l}: ${show.clips[v.clipId]?.name || v.clipId}${v.pausedAt ? ' (pause)' : ''}`);
-    return L.join(' | ') + (live.cue >= 0 ? ` · séquence ${live.cue + 1}` : '') + (live.blackout ? ' · NOIR' : '') + (live.test ? ' · MIRE' : '') + (live.mute ? ' · son coupé' : '');
+    const L = Object.entries(live.layers || {}).filter(([, v]) => v?.clipId).map(([l, v]) => `${show.layers.find(x => x.id === l)?.name || l}: ${show.clips[v.clipId] ? clipLabel(show.clips[v.clipId]) : v.clipId}${v.pausedAt ? ' (pause)' : ''}`);
+    return L.join(' | ') + (live.cue >= 0 ? ` · séquence ${live.cue + 1}` : '') + (live.blackout ? ' · NOIR' : '') + (darkSome() ? ' · sorties éteintes : ' + show.outputs.filter(o => M.isDark(live, o.id)).map(o => o.name).join(', ') : '') + (live.test ? ' · MIRE' : '') + (live.mute ? ' · son coupé' : '');
   } catch { return ''; }
 }
 /** Tout ce que montre le panneau Santé, sans avoir à le photographier : chaque sortie (état, explications, taille, plein écran,
@@ -2953,8 +2957,8 @@ function jrLiveSummary() {
 function jrHealthSnapshot() {
   const LBL = { ok: 'fluide', warn: 'à surveiller', bad: 'risque de coupure' };
   const sorties = show.outputs.map(o => {
-    const r = healthOf(o), inf = o.id === 'main' ? outInfo : outInfos[o.id];
-    if (!r) return { nom: o.name, etat: 'fenêtre fermée' };
+    const r = healthNow[o.id], inf = o.id === 'main' ? outInfo : outInfos[o.id];
+    if (!r || !inf) return { nom: o.name, etat: 'fenêtre fermée' };
     return { nom: o.name, etat: LBL[r.lvl], ...(r.why.length ? { pourquoi: r.why.join(' · ') } : {}), taille: `${inf.w}×${inf.h}`, pleinEcran: !!inf.fs,
       mode: o.mode || 'comp', ...(inf.audioBlocked ? { sonBloque: true } : {}), ...(inf.cameraError ? { camera: inf.cameraError } : {}), ...(inf.noCapture ? { captureManquante: true } : {}) };
   });
@@ -2972,7 +2976,7 @@ function jrSample() {
     const inf = o.id === 'main' ? outInfo : outInfos[o.id];
     if (!outIsOpen(o.id) || !inf) continue;
     const h = inf.health || {};
-    outs[o.name || o.id] = { fps: inf.fps, late: h.late, drop: h.dropped, max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
+    outs[o.name || o.id] = { fps: inf.fps, late: h.late, drop: h.dropped, perdues: h.lost, ...(h.stuck?.length ? { bloquees: h.stuck } : {}), max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${(v.rate ?? 1) !== 1 ? ' vitesse ' + v.rate : ''}${v.drop ? ' perd ' + v.drop : ''}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
   }
   const m = machine ? { cpu: machine.cpu, sysCpu: machine.sysCpu, gpuCpu: machine.gpuCpu, mem: machine.mem, chaleur: machine.thermal, ...(machine.onBattery != null ? { surBatterie: machine.onBattery } : {}), ...(machine.hwDecode != null ? { decodage: machine.hwDecode ? 'gpu' : 'cpu' } : {}), ...(machine.outHz ? { hz: machine.outHz } : {}) } : {};
   const b = jr.battery ? { batt: Math.round(jr.battery.level * 100), secteur: jr.battery.charging } : {};
@@ -3128,7 +3132,7 @@ function remoteRun(o) {
     return launchColumn(o.n, o.a === 'sortie');
   }
   if (o.c === 'suivant' || o.c === 'precedent') { if (o.de === live.cue) (o.c === 'suivant' ? nextCue : prevCue)(); return; }      // double appui : une seule séquence
-  if (o.c === 'noir') { if (live.blackout !== o.on) toggleBlackout(); return; }
+  if (o.c === 'noir') { if (live.blackout !== o.on || darkSome()) setBlackout(o.on); return; }
   if (o.c === 'stop') {
     if (o.a === 'prep') { if (prepOn) stopAll(); return; }
     const now = Date.now();
@@ -3432,6 +3436,9 @@ function bindTop() {
   $('#master').addEventListener('input', e => { show.master.opacity = +e.target.value; commit(); });
   $('#problem').addEventListener('click', flagProblem);
   $('#blackout').addEventListener('click', toggleBlackout);
+  $('#blackout-more').addEventListener('click', e => { e.stopPropagation(); const m = $('#dark-menu'), r = $('#blackout-more').getBoundingClientRect(); m.hidden = !m.hidden; m.style.top = r.bottom + 6 + 'px'; m.style.right = Math.max(8, innerWidth - r.right) + 'px'; });
+  $('#dark-menu').addEventListener('click', e => { e.stopPropagation(); const id = e.target.closest('[data-dark]')?.dataset.dark; if (id) setOutDark(id, !M.isDark(live, id)); });
+  document.addEventListener('click', () => { $('#dark-menu').hidden = true; });
   $('#audio-mute').addEventListener('click', toggleAudioMute);
   $('#health').addEventListener('click', () => {
     const p = $('#health-panel'); p.hidden = !p.hidden; if (p.hidden) return;
@@ -3523,7 +3530,7 @@ function bindTop() {
 
 /* ---------- formes : zones créées et déplacées directement sur l'écran de préparation ---------- */
 // Une « forme » = une zone (show.slices) + son calque dédié. Tout se fait dans la composition : la sortie n'est pas touchée.
-let shapesOn = localStorage.getItem('regieLed.shapes') !== '0', snapOn = localStorage.getItem('regieLed.snap') !== '0', zoneSel = null, zDrag = null, ovBox = '';
+let shapesOn = localStorage.getItem('regieLed.shapes') !== '0', snapOn = localStorage.getItem('regieLed.snap') !== '0', zoneSel = null, zDrag = null, ovBox = '', ovDrawn = '';
 let drawing = null;                       // dessin d'une forme à la main : {pts:[[x,y]…] (px composition), down:[x,y]|null, moved, hover, guides}
 let zoneMulti = new Set();                // sélection multiple de formes (Maj+clic) : pour les fusionner en une seule zone
 /** Aimantation : rapproche une valeur (bord ou centre d'une forme) des bords / centres de l'image et des autres formes. */
@@ -3928,11 +3935,12 @@ function placeShapes() {
   return true;
 }
 function renderShapes() {
+  ovDrawn = ovBox;                                        // taille de l'aperçu pour laquelle textes et poignées sont dessinés
   for (const sv of $$('.mon-ov')) { sv.innerHTML = ''; sv.style.display = 'none'; }
   const host = shapeHost();
   if (!host || !shapesOn || tab !== 'regie') return;
   const sv = host.querySelector('.mon-ov');
-  sv.style.display = ''; ovBox = ''; placeShapes();
+  sv.style.display = ''; ovBox = ''; placeShapes(); ovDrawn = ovBox;
   const V = curView();
   sv.setAttribute('viewBox', `${V.x} ${V.y} ${V.w} ${V.h}`);
   sv.setAttribute('preserveAspectRatio', 'none');
@@ -4158,7 +4166,7 @@ async function addOutputAsk() {
   if (show.outputs.length >= 6) return toast('6 sorties maximum.', 'err');
   const n = await askText('Nom de la sortie', show.outputs.length === 1 ? 'Retour conférenciers' : 'Sortie ' + (show.outputs.length + 1), { max: 40, ok: 'Créer', hint: 'Par exemple : Retour conférenciers, Salle B, Hall d\'accueil.' });
   if (n === null) return;
-  show.outputs.push(M.newOutput(show, n.trim().slice(0, 40) || undefined)); commit(); renderGrid(); renderInspector(); updatePlaying();
+  show.outputs.push(M.newOutput(show, n.trim().slice(0, 40) || undefined)); commit(); renderGrid(); renderInspector(); updatePlaying(); updateTop();
   if (tab === 'reglages') renderSettings(); if (tab === 'outputs') renderOutputsView();
   toast('Sortie créée. Choisis ce qu\'elle montre et les calques visibles, puis « Ouvrir » sur le bon écran.');
 }
@@ -4195,7 +4203,7 @@ function renderOutputsView() {
       return `<div class="oc${main ? ' main' : ''}${on ? ' on' : ''}" data-out="${esc(o.id)}">
         <div class="oc-h"><span class="out-dot"></span><input type="text" data-out-f="name" data-out="${esc(o.id)}" value="${esc(o.name)}" title="Nom de la sortie">
           <span class="oc-badge">${main ? 'MASTER · spectateurs' : 'Sortie ' + (show.outputs.indexOf(o) + 1)}</span>
-          <button class="btn sm${on ? '' : ' gold'}" data-act="out-open" data-out="${esc(o.id)}">${on ? 'Rouvrir' : 'Ouvrir'}</button>${main ? '' : `<button class="btn sm danger oc-del" data-act="out-del" data-out="${esc(o.id)}" title="Supprimer cette sortie (sa fenêtre se ferme)">✕</button>`}</div>
+          <button class="btn sm${on ? '' : ' gold'}" data-act="out-open" data-out="${esc(o.id)}">${on ? 'Rouvrir' : 'Ouvrir'}</button>${show.outputs.length > 1 ? `<button class="btn sm${M.isDark(live, o.id) ? ' danger' : ''}" data-act="out-dark" data-out="${esc(o.id)}" title="Éteindre ou rallumer cette sortie seule">${M.isDark(live, o.id) ? 'Rallumer' : 'Éteindre'}</button>` : ''}${main ? '' : `<button class="btn sm danger oc-del" data-act="out-del" data-out="${esc(o.id)}" title="Supprimer cette sortie (sa fenêtre se ferme)">✕</button>`}</div>
         <div class="oc-screen"><canvas data-outcv="${esc(o.id)}"></canvas>${o.mode === 'retour' ? timerBox(o) : ''}<span class="oc-st" data-outst="${esc(o.id)}">${esc(outputStatus(o))}</span></div>
         <div class="oc-f">${screenSelect(o)}</div>
         <div class="oc-f">${main ? '<span class="note">Toute la composition, avec le mapping (onglet Mapping) et le son.</span>' : `<select data-out-f="mode" data-out="${esc(o.id)}" title="Ce que montre cette sortie">${modeOptions(o, zones)}</select>`}</div>
@@ -4226,6 +4234,7 @@ function bindOutputsView() {
   v.addEventListener('click', e => {
     const act = e.target.closest('[data-act]')?.dataset.act, id = e.target.closest('[data-out]')?.dataset.out;
     if (act === 'out-add') return addOutputAsk();
+    if (act === 'out-dark' && id) return setOutDark(id, !M.isDark(live, id));
     if (act === 'out-open' && id) return openOutput(id);
     if (act === 'out-del' && id) return deleteOutput(id);
     if (act === 'screens') return loadScreens(true).then(() => { renderOutputsView(); if (!screens) toast('Détection des écrans indisponible ou refusée sur ce navigateur.', 'err'); });
@@ -4254,12 +4263,14 @@ function drawOutputsView() {
   for (const o of show.outputs) {
     const cv = $(`#view-outputs canvas[data-outcv="${CSS.escape(o.id)}"]`); if (!cv) continue;
     eng.hideLayers = o.hidden.length && o.mode !== 'retour' ? new Set(o.hidden) : null;
-    eng.frame();
+    eng.ownView = JSON.stringify([...o.hidden].sort()) !== JSON.stringify([...show.outputs[0].hidden].sort());
+    eng.outId = o.id;
+    eng.frame(); eng.snapLight();
     if (o.id === 'main') drawView('output', cv);
     else if (o.mode === 'retour') drawView('retour', cv, eng, null, o);
     else { const zone = o.mode === 'zone' && show.slices.find(z => z.id === o.zoneId); drawView(zone ? 'zone' : 'comp', cv, eng, zone || null); }
   }
-  eng.hideLayers = null;
+  eng.hideLayers = null; eng.ownView = false; eng.outId = 'main'; eng.snapLight();
 }
 /* ---------- écran de chaque sortie : application de bureau (écrans vus par le Mac / PC) ou navigateur (détection des écrans) ---------- */
 function screenSelect(o) {
@@ -4501,14 +4512,41 @@ function pptKeepParked(now) {
   fetch('/api/ppt/cmd?do=park&file=' + encodeURIComponent(c.ppt), { method: 'POST' })
     .then(r => { if (!r.ok) pptParkAt = Date.now() + 60000; }).catch(() => { pptParkAt = Date.now() + 60000; });
 }
+/* Miroir du mur (mirror.js) : scène lourde et sortie ouverte → l'écran « Sortie » de la régie (et Mapping, 3D, téléphone) montre
+ * l'image envoyée par la sortie ; la régie ne décode plus les mêmes vidéos en double. Si elle n'arrive plus, retour au calcul habituel. */
+let mirrorN = 0;
+async function mirrorGet(e) {
+  if (!ecoWas || !e.data?.blob || !eng) return;
+  const n = ++mirrorN;
+  try {
+    const img = await createImageBitmap(e.data.blob, { imageOrientation: 'flipY' });      // retournée à sa création : WebGL ignore UNPACK_FLIP_Y pour une ImageBitmap
+    if (n !== mirrorN || !ecoWas) return img.close();
+    eng.mirror?.img?.close(); eng.mirror = { img, at: performance.now() };
+  } catch { /* image suivante */ }
+}
+let mirrorBc = null, mirrorAsk = 0, ecoWas = false; const ecoSt = { since: 0 };
+function mirrorUse(t) {
+  if (!eng) return false;
+  let px = 0;
+  for (const e of eng.sources.values()) if (e.src.v && !e.src.stream && !e.src.idle) px += e.src.v.videoWidth * e.src.v.videoHeight;
+  const eco = ecoStep(ecoSt, { open: outAlive('main') && !outInfo?.health?.hidden, px }, t);
+  if (eco !== ecoWas) { ecoWas = eco; jrAdd('miroir', { actif: eco }); }
+  if (!eco) { eng.mirror = null; return false; }
+  if (!mirrorBc) { mirrorBc = new BroadcastChannel(MIRROR_CHANNEL); mirrorBc.onmessage = mirrorGet; }
+  if (t - mirrorAsk > 1000) { mirrorAsk = t; mirrorBc.postMessage({ ask: true }); }
+  return eng.mirrorOn(t);
+}
 function loop(t) {
   engLive = eng;
   if (show) refreshViewRect();
   requestAnimationFrame(loop);
   regieFrames++;
   const skip = previewLight && (regieFrames & 1);           // aperçus allégés : une image sur deux
-  for (const e of [eng, engPrep, engOut2]) if (e) e.stillVideos = previewLight;      // … et vidéos figées dans les aperçus
-  document.body.classList.toggle('apercus-figes', previewLight);
+  const mir = mirrorUse(t), still = previewLight || mir;                              // … et vidéos figées dans les aperçus, ou image reçue du mur
+  for (const e of [eng, engPrep, engOut2]) if (e) e.stillVideos = still;
+  document.body.classList.toggle('apercus-figes', previewLight && !mir);
+  const fige = e => mir && !!e && [...e.sources.values()].some(x => x.src.stilled);      // Préparation et sorties secondaires ne reçoivent pas l'image du mur
+  document.body.classList.toggle('prep-figee', prepOn && fige(engPrep)); document.body.classList.toggle('sortie2-figee', monOut !== 'main' && fige(engOut2));
   if (eng && !skip) {
     eng.setState(show, live); eng.frame();
     if (tab === 'regie') {
@@ -4516,7 +4554,7 @@ function loop(t) {
       if (o && o.id !== 'main') {                              // aperçu d'une sortie secondaire : son propre moteur, avec ses calques masqués
         if (!engOut2) { try { engOut2 = new Engine({ role: 'preview', maxW: 640 }); engOut2.videoUrl = optUrl; } catch { engOut2 = null; } }
         if (engOut2) {
-          engOut2.hideLayers = o.mode === 'retour' ? null : new Set(o.hidden); engOut2.audio = eng.audio; engOut2.setState(show, live); engOut2.frame();
+          engOut2.outId = o.id; engOut2.only = o.mode === 'retour' ? { retour: true } : o.mode === 'zone' && show.slices.some(z => z.id === o.zoneId) ? { zone: o.zoneId } : null; engOut2.hideLayers = o.mode === 'retour' ? null : new Set(o.hidden); engOut2.audio = eng.audio; engOut2.setState(show, live); engOut2.frame();
           const zone = o.mode === 'zone' && show.slices.find(z => z.id === o.zoneId);
           if (o.mode === 'retour') drawView('retour', $('#preview'), engOut2, null, o);
           else drawView(zone ? 'zone' : 'comp', $('#preview'), engOut2, zone || null);
@@ -4559,7 +4597,7 @@ function loop(t) {
       if (st && st.textContent !== outputStatus(o)) st.textContent = outputStatus(o);
       if (card && card.classList.contains('on') !== on) { card.classList.toggle('on', on); const b = card.querySelector('[data-act="out-open"]'); if (b) { b.textContent = on ? 'Rouvrir' : 'Ouvrir'; b.classList.toggle('gold', !on); } }
     }
-    if (placeShapes()) renderShapes();          // l'aperçu a changé de taille : on recale les contours
+    placeShapes(); if (ovBox !== ovDrawn) renderShapes();          // l'aperçu a changé de taille : on recale les contours
     if (eng && tab === 'regie') for (const el of $$('#grid .cell.playing')) {
       const p = eng.progress(el.dataset.layer);
       el.querySelector('.c-bar i').style.width = p == null ? '0' : (p * 100).toFixed(1) + '%';

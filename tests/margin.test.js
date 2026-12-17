@@ -25,9 +25,17 @@ test('prévient AVANT les saccades : 60 i/s, aucune image perdue, mais carte gra
   const r = run([out({ gpuMs: 15.5 })], pc());
   assert.equal(r.level, 'warn'); assert.match(r.cause, /carte graphique/); assert.equal(r.alerts, 1);
 });
-test('plusieurs 4K : cause et conseil nomment la vidéo ; le décodage seul n’annonce jamais la limite', () => {
-  const r = run([out({ vids: [vid(), ...[1, 2, 3, 4, 5, 6].map(i => vid({ id: 'k' + i, name: 'Fond 4K', w: 3840, h: 2160 }))] })], pc());
-  assert.equal(r.level, 'warn'); assert.match(r.cause, /7 vidéos.*Fond 4K.*3840×2160/); assert.match(r.advice, /allège « Fond 4K »/);
+const k4 = n => Array.from({ length: n }, (_, i) => vid({ id: 'k' + i, name: 'Fond 4K', w: 3840, h: 2160, fps: 60 }));
+test('plusieurs 4K fluides : cause nommée, sans alerte ; la capacité prouvée remonte la marge', () => {
+  const st = newMargin(), a = run([out({ vids: k4(6) })], pc(), 10, st);
+  assert.equal(a.level, 'ok'); assert.equal(a.alerts, 0); assert.match(a.cause, /6 vidéos.*Fond 4K.*3840×2160/); assert.match(a.advice, /allège « Fond 4K »/);
+  const b = run([out({ vids: k4(6) })], pc(), 20, st); assert.ok(b.pct > a.pct); assert.equal(b.level, 'ok');
+});
+test('trop de 4K : images perdues, alerte avec la vraie cause, et la limite est retenue', () => {
+  const st = newMargin(), r = run([out({ dropped: 60, vids: k4(10).map(v => ({ ...v, fps: 25 })) })], pc(), 20, st);
+  assert.equal(r.level, 'bad'); assert.equal(r.alerts, 1); assert.match(r.cause, /10 vidéos.*images sont perdues/); assert.ok(st.limit > 1e9);
+  const ok = run([out()], pc(), 20, st, 2e6); assert.equal(ok.level, 'ok');
+  assert.equal(run([out({ vids: k4(5).map(v => ({ ...v, fps: 47 })) })], pc(), 20, st, 3e6).level, 'warn');      // tout près de la limite : prévient avant
 });
 test('décodage par le processeur : moins de capacité, menu conseillé', () => {
   const r = run([out({ vids: [1, 2, 3, 4, 5].map(i => vid({ id: 'v' + i })) })], pc({ hwDecode: false, cores: 8 }));
@@ -44,7 +52,7 @@ test('une seconde de saccades au lancement d’un clip ne déclenche rien ; des 
   const one = marginStep(st, { outs: [out({ late: 8, fps: 40 })], machine: pc() }, 2e6);
   assert.equal(one.level, 'ok');
   const r = run([out({ late: 5 })], pc(), 10, st, 3e6);
-  assert.equal(r.level, 'bad'); assert.match(r.cause, /ne viennent pas de la régie/); assert.equal(r.alerts, 1);
+  assert.equal(r.level, 'bad'); assert.match(r.cause, /cause inconnue/); assert.equal(r.alerts, 1);
 });
 test('ouverture de la sortie hachée, ou écran 120 Hz à 90 i/s : pas d’alerte', () => {
   const st = newMargin(); run([out({ fps: 20, late: 9 })], pc(), 5, st);
@@ -53,4 +61,8 @@ test('ouverture de la sortie hachée, ou écran 120 Hz à 90 i/s : pas d’alert
 });
 test('au plus un message toutes les 2 minutes', () => {
   assert.equal(run([out({ gpuMs: 15.5 })], pc(), 100).alerts, 1);
+});
+test('limite de décodage : jamais sous ce qui a déjà été lu sans perte, ni à cause d’un disque lent', () => {
+  const st = newMargin(); run([out({ vids: k4(6) })], pc(), 20, st); run([out({ dropped: 30, vids: k4(4) })], pc(), 20, st, 2e6); assert.equal(st.limit, 0);
+  const d = newMargin(); run([out({ dropped: 30, vids: k4(4).map(v => ({ ...v, ahead: 0.1 })) })], pc(), 20, d); assert.equal(d.limit, 0);
 });

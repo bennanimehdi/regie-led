@@ -129,7 +129,7 @@ class VideoSource extends Base {
    *  n'est pas à la sortie ; dès qu'elle y passe, elle joue en même temps que le mur. */
   frozen() { const e = this.eng; return !!(e.staging && this.clip.hold !== false && !(e.isLive && e.isLive(this.clip.id))); }
   start(t0) {
-    this.t0 = t0; this.held = false; this.endedSent = false; this.stuckAt = 0; this.kicks = 0;
+    this.t0 = t0; this.idle = false; this.held = false; this.endedSent = false; this.stuckAt = 0; this.kicks = 0;
     const v = this.v;
     if (this.frozen()) { this.wasFrozen = true; v.pause(); try { v.currentTime = this.seg().a; } catch { /* pas encore chargée */ } return; }
     if (Date.now() - t0 > 400) { this.lateSeek = true; if (v.readyState >= 1) this.seekLate(); }   // fenêtre ouverte en cours de route, ou saut de position
@@ -142,14 +142,20 @@ class VideoSource extends Base {
       if (!v.muted) { this.blocked = true; v.muted = true; this.eng.audioBlocked = true; v.play().catch(() => {}); }
     });
   }
+  /** Plus aucun calque ne l'affiche : elle s'arrête tout de suite au lieu d'être décodée jusqu'à sa libération (1,5 s après). À
+   *  chaque changement de scène, l'ancienne et la nouvelle étaient lues ensemble, au moment où l'ordinateur a le plus à faire. */
+  rest() { if (this.idle) return; this.idle = true; this.v.pause(); }
   update() {
     const v = this.v;
+    if (this.idle) this.start(this.t0);                                     // de nouveau affichée avant d'être libérée : elle repart au bon endroit
     // Aperçus de la régie sur un PC trop juste (eng.stillVideos) : la vidéo s'arrête sur son image, elle n'est plus décodée ni
     // téléchargée en double — seule la sortie la joue. HP à puce Intel : chaque vidéo était lue 2 à 3 fois (sortie + aperçus),
     // et les vidéos de la sortie attendaient leurs données en boucle. Au retour à la normale, elle repart calée sur le mur.
     // Jamais une vidéo qui enchaîne la suite à sa fin (clip.end = 'next') : c'est sa fin, dans la régie, qui déclenche la suite.
     if (this.eng.role !== 'output' && this.eng.stillVideos && this.clip.end !== 'next') {
-      if (this.ready && !v.paused) { v.pause(); this.stilled = true; }
+      // Tout de suite, sans attendre la première image (une vidéo en pause la charge quand même) : lire une 4K pendant la seconde de
+      // son lancement, en plus de la sortie, suffisait à mettre le mur en retard pour une vingtaine de secondes.
+      if (!v.paused) { v.pause(); this.stilled = true; }
       if (this.ready) return;
     } else if (this.stilled) { this.stilled = false; this.start(this.t0); }
     if (this.frozen()) {                                                     // figée sur le point de départ (image seule)
@@ -197,7 +203,7 @@ class VideoSource extends Base {
   progress() {
     const { a, b } = this.seg();
     if (!(isFinite(b) && b > a)) return 0;
-    if (this.stilled) { const len = b - a, el = (Date.now() - this.t0) / 1000 * this.v.playbackRate; return this.loops() ? (el % len) / len : Math.min(1, el / len); }   // figée dans l'aperçu : d'après le temps écoulé
+    if (this.stilled) { const len = b - a, el = ((this.pausedAt || Date.now()) - this.t0) / 1000 * this.v.playbackRate; return this.loops() ? (el % len) / len : Math.min(1, el / len); }   // figée dans l'aperçu : d'après le temps écoulé
     return Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a)));
   }
   dispose() { const v = this.v; v.pause(); v.removeAttribute('src'); v.load(); super.dispose(); }

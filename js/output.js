@@ -7,6 +7,7 @@ import { startReceiver } from './relay.js';
 import { Meter, meterCtx, meterRunning } from './meter.js';
 import { outputById } from './model.js';
 import { Witness } from './witness.js';
+import { Mirror, MIRROR_CHANNEL } from './mirror.js';
 
 // Quelle sortie est cette fenêtre ? output.html = la principale (LED, mapping, son) ; output.html?out=<id> = une sortie secondaire
 // (retour conférenciers, autre salle…) : toute la composition ou une zone en plein cadre, sans ses calques masqués, sans son.
@@ -45,7 +46,8 @@ const apply = s => {
   state = s; eng.setState(s.show, s.live);
   eng.videoUrl = src => state?.opt?.[src] || null;          // copies allégées choisies par la régie (même liste partout)
   if (eng.sinkId !== (s.show.audioOut || '')) { eng.sinkId = s.show.audioOut || ''; eng.sinkOk = true; checkSink(); }
-  const o = me(); eng.hideLayers = new Set(o?.hidden || []); eng.silent = !isMain;
+  const o = me(); eng.hideLayers = new Set(o?.hidden || []); eng.silent = !isMain; eng.outId = o?.id || 'main';
+  eng.only = o?.mode === 'retour' ? { retour: true } : o?.mode === 'zone' && s.show.slices.some(z => z.id === o.zoneId) ? { zone: o.zoneId } : null;
   if (o && !isMain) document.title = 'Régie LED — ' + o.name;
 };
 
@@ -60,6 +62,9 @@ bc.onmessage = e => {
 };
 /* Bouton « ⚑ Problème » de la régie : photos des 10 dernières secondes, puis quelques secondes de vidéo de cette sortie. */
 const witness = new Witness();
+/* Copie réduite du mur pour les aperçus de la régie (mirror.js) : canal à part, pour que les autres sorties ne la reçoivent pas. */
+const mirrorBc = isMain ? new BroadcastChannel(MIRROR_CHANNEL) : null, mirror = isMain ? new Mirror(eng) : null;
+if (mirrorBc) mirrorBc.onmessage = e => { if (e.data?.ask) mirror.ask(performance.now()); };
 async function report(m) {
   // Chaque preuve part dès qu'elle est prête : sur un PC qui rame, la vidéo ne doit pas attendre derrière les photos.
   const say = (t, x) => bc.postMessage({ t, id: m.id, out: outId, ...x });
@@ -99,10 +104,10 @@ setInterval(() => {
 }, 100);
 
 /* Santé de cette sortie, envoyée avec le statut chaque seconde :
- *  late    = images affichées en retard (saccades : intervalle > 1,7 × l'intervalle habituel) pendant la dernière seconde,
+ *  late    = images affichées en retard (saccades : plus de 28 ms, donc une image de retard à 60 Hz, et 1,7 × l'intervalle habituel) pendant la dernière seconde,
  *  maxMs   = pire intervalle entre deux images (ms), dropped = images de vidéo perdues par le décodeur pendant la seconde,
  *  videos  = vidéos en cours de lecture, heavy = celles plus grandes que du 1080p, heap = mémoire JavaScript de la fenêtre (Mo). */
-const hl = { last: 0, d: [], dropped: 0, work: [], frames: new Map(), at: 0 };
+const hl = { last: 0, d: [], work: [], frames: new Map(), at: 0 };
 const p90 = a => { const x = [...a].sort((m, n) => m - n); return x.length ? Math.round(x[Math.min(x.length - 1, Math.floor(x.length * 0.9))] * 10) / 10 : null; };
 /* Temps de la carte graphique par image (jauge « Marge ») : une image sur 12 seulement, pour ne rien coûter. Pas disponible sur
  * toutes les cartes (gpuMs reste alors null) ; abandonné à la première erreur. */
@@ -126,21 +131,27 @@ function gpuEnd() {
 }
 function healthSample() {
   const d = hl.d.splice(0), sorted = [...d].sort((a, b) => a - b), med = sorted[Math.floor(sorted.length / 2)] || 16.7;
-  let dropped = 0, videos = 0; const heavy = [], vids = [], now = performance.now(), secs = hl.at ? (now - hl.at) / 1000 : 1, frames = new Map(); hl.at = now;
+  let dropped = 0, lost = 0, videos = 0; const heavy = [], stuck = [], vids = [], now = performance.now(), secs = hl.at ? (now - hl.at) / 1000 : 1, frames = new Map(); hl.at = now;
   for (const [id, e] of eng.sources) {
-    const v = e.src.v; if (!v) continue;
+    const v = e.src.v; if (!v || e.src.idle) continue;                     // plus affichée : ce qu'elle perd ne se voit pas
     const q = v.getVideoPlaybackQuality?.(), total = q?.totalVideoFrames || 0;
-    dropped += q?.droppedVideoFrames || 0; frames.set(id, total);
+    // Pertes de chaque vidéo à part : une vidéo qui vient d'être libérée ne fausse plus le total, et une vidéo accélérée (qui saute
+    // des images d'elle-même) n'est pas comptée comme un manque de puissance (`lost`), sauf s'il en reste moins de 15 par seconde.
+    const was = hl.frames.get(id), lostN = q?.droppedVideoFrames || 0, drop = was ? Math.max(0, lostN - was[1]) : 0, rate = v.playbackRate;
+    dropped += drop; const bad = drop > 0 && (rate <= 1 || (total - (was?.[0] || 0) - drop) / secs < 15); if (bad) lost += drop; frames.set(id, [total, lostN]);
     if (!v.paused && v.readyState >= 2 && !e.src.stream && vids.length < 20) {
       // Avance de lecture : près de la fin d'une boucle elle est courte, c'est normal (null = pas d'avis).
       const ahead = +bufferedAhead(v), left = v.duration - v.currentTime;
-      vids.push({ id, name: e.src.clip?.name || 'vidéo', w: v.videoWidth, h: v.videoHeight, fps: hl.frames.has(id) ? Math.max(0, Math.round((total - hl.frames.get(id)) / secs)) : 0, ahead: left > ahead + 1 ? ahead : null });
+      vids.push({ id, name: e.src.clip?.name || 'vidéo', w: v.videoWidth, h: v.videoHeight, fps: was ? Math.max(0, Math.round((total - was[0]) / secs)) : 0, drop, rate, bad, ahead: left > ahead + 1 ? ahead : null });
     }
+    // Bloquée : devrait jouer depuis plus de 2 s, mais attend sa prochaine image, deux mesures de suite.
+    const wait = !v.paused && !v.ended && !e.src.stream && v.readyState < 3 && Date.now() - e.src.t0 > 2000;
+    if (wait && e.src.waits) stuck.push(e.src.clip?.name || 'vidéo'); e.src.waits = wait;
     if (!v.paused && v.readyState >= 2) { videos++; if (v.videoWidth * v.videoHeight > 3000000) heavy.push(`${e.src.clip?.name || 'vidéo'} (${v.videoWidth}×${v.videoHeight})`); }
   }
-  const dd = Math.max(0, dropped - hl.dropped); hl.dropped = dropped; hl.frames = frames;
-  return { late: d.filter(x => x > Math.max(20, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
-    dropped: dd, videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
+  hl.frames = frames;
+  return { late: d.filter(x => x > Math.max(28, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
+    dropped, lost, stuck: stuck.slice(0, 4), videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
 }
 function loop(ts) {
   requestAnimationFrame(loop);
@@ -157,6 +168,7 @@ function draw() {
     const { w, h } = state.show.output;
     if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
     eng.frame();
+    mirror.tick(performance.now());                        // avant present(), qui redessine toute la surface
     eng.present('output', w, h);
     return;
   }
