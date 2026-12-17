@@ -32,7 +32,7 @@ jobs:
     name: G5 · Le tag vient de main
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - name: Le commit du tag doit être dans main (déjà passé par une PR)
         run: |
@@ -62,7 +62,7 @@ jobs:
     needs: [dans-main, gates]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Créer la release en brouillon
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,7 +80,7 @@ jobs:
         os: ${{ fromJSON(inputs.systemes == 'windows' && '["windows-latest"]' || inputs.systemes == 'mac' && '["macos-latest"]' || '["macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: 22
