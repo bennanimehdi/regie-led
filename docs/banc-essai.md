@@ -22,3 +22,18 @@ images 4K par seconde, soit cinq ou six 4K60 différentes.
 `node scripts/banc-sorties.mjs` ouvre quatre sorties (principale, une zone, autre salle avec calques masqués, écran retour), vérifie l'image
 de chacune à chaque changement, le son, le noir, la fermeture, la réouverture, le rechargement de la régie et le gel d'une sortie.
 Repère du 2026-12-17 (M3 Max, secteur, cinq 4K différentes) : 10 vidéos lues pour quatre sorties (18 avant), 58 images/s par vidéo sur la principale (15 avant).
+
+## Comparer deux versions sur une machine faible
+
+`node scripts/banc-leger.mjs [nom]` : 27 petites vidéos, 9 par colonne, avec 1, 2 puis 4 sorties. Mesures écrites au fur et à mesure, arrêt au bout de
+`DUREE` secondes (420 par défaut). `REGIE_LED_EXE` choisit l'application à mesurer.
+
+Windows de GitHub, sans carte graphique (2026-12-17, deux machines, deux ordres), 1 sortie et 9 vidéos 360p :
+
+| | bêta 23 | nouvelle version |
+|---|---|---|
+| 9 vidéos prêtes | le plus souvent pas en 20 s | 4 à 12 s |
+| images/s par vidéo (25 demandées) | 0 à 4 | 25 |
+| images/s de la sortie | 9 à 49 | 19 à 37 |
+
+Avec 2 sorties, les deux versions calent sur cette machine. Ces chiffres ne disent rien d'un PC avec une vraie puce graphique.

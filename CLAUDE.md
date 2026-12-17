@@ -180,3 +180,10 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   sur deux sorties remplissaient les 6 connexions de Chromium (`ignore-connections-limit` dans `main.js` règle l'app ; Chrome seul garde la limite).
   Règle : essayer aussi avec beaucoup de fichiers ordinaires ; devant un démarrage lent, mesurer d'abord l'attente avant l'envoi (CDP, `timing.sendStart`).
   Un compteur ajouté pour diagnostiquer peut se tromper (réponses déjà fermées comptées ouvertes) : le vérifier avant de conclure.
+- **2026-12-17 — Windows de GitHub = pas de carte graphique** (« Microsoft Basic Render Driver »). Essais lourds rouges : la bêta 23 y calait aussi
+  (9 vidéos 360p : 0 à 4 i/s par vidéo ; nouvelle version : 25). Règle : avant d'accuser le code ou la machine, mesurer l'ancienne et la nouvelle version
+  sur la même machine, dans les deux ordres (`scripts/banc-leger.mjs`, `REGIE_LED_EXE`) ; fermer tout (`taskkill`) entre deux mesures. En CI les essais
+  utilisent des images plus petites (`leger`) : ils prouvent la logique, jamais la fluidité sur un vrai PC.
+- **2026-12-17 — Écran retour noir avec un diaporama ou un effet.** Ces sources lient leur propre tampon ; mises à jour après `bindFramebuffer(null)`, tout
+  le reste partait dans ce tampon. Règle : toute source mise à jour pendant un dessin à l'écran passe par `refresh()` ; et quand une sortie saute le
+  travail commun (`only`), vérifier ce qu'elle y perdait (pause, départ). Essayer l'écran retour avec chaque type de clip.
