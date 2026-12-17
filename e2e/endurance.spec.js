@@ -53,10 +53,14 @@ const load = (zones, layers) => regie.evaluate(async ([zones, layers, k]) => {
   await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(M.normalizeShow(show)) });
   globalThis.localStorage.clear(); globalThis.localStorage.setItem('regieLed.prep', '0');
 }, [zones, layers, leger ? 1 / 3 : 1]);
+/** Machine GitHub : chaque sortie dessine toute sa fenêtre avec le processeur ; petites fenêtres, sinon plus rien ne répond. */
+const petite = async () => {
+  if (leger) await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().forEach(w => { if (!/output\.html/.test(w.webContents.getURL())) return; w.setFullScreen(false); w.setBounds({ x: 0, y: 0, width: 480, height: 270 }); }));
+};
 const openOut = async () => {
   const [out] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.locator('#open-out').click()]);
   out.on('pageerror', e => errors.push('sortie : ' + e.message));
-  await out.waitForFunction(() => globalThis.__eng?.show); return out;
+  await out.waitForFunction(() => globalThis.__eng?.show); await petite(); return out;
 };
 const column = n => regie.locator(`#grid .g-col[data-col="${n}"]`).click();
 /** Couleur d'un point de l'aperçu « Sortie » de la régie (0..1 depuis le haut). */
@@ -150,7 +154,7 @@ test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré cal�
   });
   await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
   const W = { main: await openOut() };
-  for (const id of ['zone', 'salle', 'retour']) { [W[id]] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(i => { globalThis.open('output.html?out=' + i); }, id)]); await W[id].waitForFunction(() => globalThis.__eng?.show); }
+  for (const id of ['zone', 'salle', 'retour']) { [W[id]] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(i => { globalThis.open('output.html?out=' + i); }, id)]); await W[id].waitForFunction(() => globalThis.__eng?.show); await petite(); }
   const reads = id => W[id].evaluate(() => [...globalThis.__eng.sources.values()].filter(e => e.src.v && e.src.ready && !e.src.v.paused).map(e => e.src.clip.name).sort().join());
   await column(0);
   for (const [id, want] of [['main', 'a,b'], ['zone', 'a'], ['salle', 'b'], ['retour', '']]) await expect.poll(() => reads(id), { timeout: 15_000, message: id }).toBe(want);
@@ -202,29 +206,29 @@ test('mur très large : les noms des zones gardent leur petite taille sur l’ap
 
 test('beaucoup de vidéos ordinaires : 9 par colonne sur deux sorties, chacune démarre, colonne après colonne @critical', async ({ browserName: _ }, info) => {
   // Une vidéo 360p à fort débit (grain), copiée sous 27 noms : beaucoup de demandes au serveur local, peu de décodage.
-  const media = path.join(root, 'Régie LED', 'media'), names = Array.from({ length: 27 }, (_, i) => `v${i}`);
+  const media = path.join(root, 'Régie LED', 'media'), N = leger ? 4 : 9, names = Array.from({ length: N * 3 }, (_, i) => `v${i}`);
   execFileSync(FFMPEG, ['-hide_banner', '-loglevel', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=' + (leger ? '320x180' : '640x360') + ':rate=25', '-t', '10', '-vf', 'noise=alls=30:allf=t', '-c:v', 'libx264', '-preset', 'ultrafast', '-b:v', '8M', '-pix_fmt', 'yuv420p', path.join(media, 'v0.mp4')]);
   for (const n of names.slice(1)) fs.copyFileSync(path.join(media, 'v0.mp4'), path.join(media, n + '.mp4'));
-  const W = 640, H = 360, zones = Array.from({ length: 9 }, (_, i) => ({ x: (i % 3) * W, y: Math.floor(i / 3) * H, w: W, h: H }));
-  await load(zones, zones.map((_, i) => [[names[i], names[9 + i]], i]));
-  await regie.evaluate(async names => {
+  const W = 640, H = 360, zones = Array.from({ length: N }, (_, i) => ({ x: (i % 3) * W, y: Math.floor(i / 3) * H, w: W, h: H }));
+  await load(zones, zones.map((_, i) => [[names[i], names[N + i]], i]));
+  await regie.evaluate(async ([names, N]) => {
     const M = await import('/js/model.js'), j = await (await fetch('/api/show')).json(), s = j.show || j; s.cols = 3;
-    s.layers.forEach((l, i) => { const c = M.newClip('video', { name: names[18 + i], src: `/media/${names[18 + i]}.mp4`, fit: 'stretch' }); s.clips[c.id] = c; s.cells[l.id].push(c.id); });
+    s.layers.forEach((l, i) => { const c = M.newClip('video', { name: names[2 * N + i], src: `/media/${names[2 * N + i]}.mp4`, fit: 'stretch' }); s.clips[c.id] = c; s.cells[l.id].push(c.id); });
     s.outputs.push({ ...M.newOutput(s, 'salle'), id: 'salle' }); Object.assign(s.scenes[0], { layers: s.layers, cells: s.cells, cols: 3 });
     await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(M.normalizeShow(s)) });
-  }, names);
+  }, [names, N]);
   await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
   const out = await openOut(), [salle] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(() => { globalThis.open('output.html?out=salle'); })]);
-  await salle.waitForFunction(() => globalThis.__eng?.show);
-  const ready = (w, c) => w.evaluate(want => { const e = globalThis.__eng; return e.layers().filter((l, i) => { const rt = e.rt[l.id], s = rt?.cur && e.sources.get(rt.cur.sid); return s?.src.ready && s.src.clip.name === want[i] && s.src.v.currentTime > 0; }).length; }, names.slice(c * 9, c * 9 + 9));
+  await salle.waitForFunction(() => globalThis.__eng?.show); await petite();
+  const ready = (w, c) => w.evaluate(want => { const e = globalThis.__eng; return e.layers().filter((l, i) => { const rt = e.rt[l.id], s = rt?.cur && e.sources.get(rt.cur.sid); return s?.src.ready && s.src.clip.name === want[i] && s.src.v.currentTime > 0; }).length; }, names.slice(c * N, c * N + N));
   const times = [];
   for (const c of [0, 1, 2, 0, 2, 1]) {
     const t = Date.now(); await column(c);
-    for (const w of [out, salle]) await expect.poll(() => ready(w, c), { timeout: leger ? 40_000 : 15_000, intervals: [50], message: `colonne ${c + 1}` }).toBe(9);
+    for (const w of [out, salle]) await expect.poll(() => ready(w, c), { timeout: leger ? 40_000 : 15_000, intervals: [50], message: `colonne ${c + 1}` }).toBe(N);
     times.push(Date.now() - t);
   }
   const ips = await out.evaluate(() => new Promise(ok => { let n = 0; const t0 = globalThis.performance.now(), f = t => { n++; if (t - t0 > 3000) ok(Math.round(n / 3)); else globalThis.requestAnimationFrame(f); }; globalThis.requestAnimationFrame(f); }));
-  const txt = `démarrage des 18 vidéos : ${times.join(', ')} ms ; sortie ${ips} images/s`; info.annotations.push({ type: 'mesure', description: txt }); console.log(`MESURE ${process.platform} · ${txt}`);
+  const txt = `démarrage des ${N * 2} vidéos : ${times.join(', ')} ms ; sortie ${ips} images/s`; info.annotations.push({ type: 'mesure', description: txt }); console.log(`MESURE ${process.platform} · ${txt}`);
   expect(errors).toEqual([]);
 });
 
@@ -242,7 +246,7 @@ test('écran retour : diaporama, effet et chrono visibles ; la pause l’arrête
   });
   await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
   const [w] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(() => { globalThis.open('output.html?out=retour'); })]);
-  w.on('pageerror', e => errors.push('retour : ' + e.message)); await w.waitForFunction(() => globalThis.__eng?.show);
+  w.on('pageerror', e => errors.push('retour : ' + e.message)); await w.waitForFunction(() => globalThis.__eng?.show); await petite();
   // L'état est posé directement dans la fenêtre : seul ce qu'elle en fait est essayé ici.
   const set = layers => w.evaluate(layers => { const e = globalThis.__eng; e.setState(e.show, { ...e.live, layers }); }, layers);
   const on = (n, t0, x = {}) => ({ [ids[n].l]: { clipId: ids[n].c, t0, fade: 0, ...x } });
