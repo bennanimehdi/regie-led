@@ -187,3 +187,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-17 — Écran retour noir avec un diaporama ou un effet.** Ces sources lient leur propre tampon ; mises à jour après `bindFramebuffer(null)`, tout
   le reste partait dans ce tampon. Règle : toute source mise à jour pendant un dessin à l'écran passe par `refresh()` ; et quand une sortie saute le
   travail commun (`only`), vérifier ce qu'elle y perdait (pause, départ). Essayer l'écran retour avec chaque type de clip.
+- **2026-12-17 — Un clip plein écran figeait tout sans carte graphique.** Quatre sorties + un compte à rebours : plus rien ne répondait, régie comprise (bêta 23
+  aussi). J'ai d'abord accusé la lenteur de la machine, puis le chrono : faux deux fois. La cause : tout clip passait par le gros programme d'effets et par une
+  image intermédiaire. Désormais `simple()` (petit programme) et dessin direct s'il est seul sur son calque. Règle : essayer une cause à la fois (avec / sans)
+  avant de conclure ; tout nouvel effet de calque s'ajoute à `simple()`, sinon il est ignoré (essai « clip simple dessiné directement »).

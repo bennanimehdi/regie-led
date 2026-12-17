@@ -163,7 +163,7 @@ test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré cal�
   // Calque masqué puis remontré : sa vidéo repart au même endroit que sur le mur (boucle de 4 s).
   await W.salle.evaluate(() => { globalThis.__eng.hideLayers = new Set(); }); await expect.poll(() => reads('salle'), { timeout: 10_000 }).toBe('a,b'); await W.salle.waitForTimeout(1500);
   const at = id => W[id].evaluate(l => { const e = globalThis.__eng, v = e.sources.get(e.rt[l].cur.sid).src.v; return (v.currentTime - Date.now() / 1000) % 4; }, ids.l0);
-  const gap = Math.abs(await at('main') - await at('salle')) % 4; expect(Math.min(gap, 4 - gap)).toBeLessThan(0.5);
+  const gap = Math.abs(await at('main') - await at('salle')) % 4; expect(Math.min(gap, 4 - gap)).toBeLessThan(leger ? 1 : 0.5);      // sans carte graphique, chaque bouclage prend du retard
   // Vignette « salle » de l'onglet Outputs : le calque masqué n'y apparaît pas, même quand la régie reçoit l'image du mur.
   await regie.locator('[data-tab="outputs"]').first().click(); await regie.waitForTimeout(1500);
   const seen = await regie.evaluate(() => new Promise(ok => globalThis.requestAnimationFrame(() => { const p = i => { const c = globalThis.document.querySelector(`canvas[data-outcv="${i}"]`), x = new globalThis.OffscreenCanvas(1, 1).getContext('2d'); x.drawImage(c, c.width * 0.2, c.height * 0.1, 1, 1, 0, 0, 1, 1); return Math.max(...x.getImageData(0, 0, 1, 1).data.slice(0, 3)) > 60; }; ok([p('main'), p('salle')]); })));
@@ -263,4 +263,32 @@ test('écran retour : diaporama, effet et chrono visibles ; la pause l’arrête
   await set(on('video', now - 60_000)); await w.waitForTimeout(200); await set({ ...on('video', now - 60_000), ...on('diapo', now - 30_000) }); await expect.poll(pick).toBe(ids.diapo.c);
   await set({ ...on('video', now - 5_000), ...on('diapo', now - 30_000) }); await w.waitForTimeout(300); expect(await pick()).toBe(ids.diapo.c);
   expect(errors).toEqual([]);
+});
+
+test('clip simple dessiné directement : même image que le dessin complet (cadrage, rognage, mélange, opacité, texte, effets) @critical', async () => {
+  await load([{ x: 100, y: 80, w: 700, h: 500 }, { x: 900, y: 200, w: 600, h: 400, shape: 'cercle' }], [[['a', 'b']], [['b', 'a'], 0], [['a', 'b'], 1]]);
+  await regie.evaluate(async () => {
+    const M = await import('/js/model.js'), j = await (await fetch('/api/show')).json(), s = j.show || j, l = M.newLayer('T'), c = M.newClip('text', { name: 'T', mode: 'text', text: 'Essai', color: '#33ccff', bg: 'bar', bgColor: '#800040', bgAlpha: 0.5 });
+    s.clips[c.id] = c; s.layers.push(l); s.cells[l.id] = [c.id, null]; Object.assign(s.scenes[0], { layers: s.layers, cells: s.cells });
+    await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(M.normalizeShow(s)) });
+  });
+  await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
+  const out = await openOut(); await column(0);
+  await expect.poll(() => out.evaluate(() => Object.values(globalThis.__eng.rt).length === 4 && Object.values(globalThis.__eng.rt).every(r => r.cur && r.started && !r.prev)), { timeout: 20_000 }).toBe(true);
+  await out.waitForTimeout(600);
+  const r = await out.evaluate(() => {
+    const e = globalThis.__eng, gl = e.gl, L = e.layers(), res = {}, now = Date.now;
+    globalThis.Date.now = () => 1e12 + 12345;                       // effets au tempo : même instant pour les deux dessins
+    const shot = full => { e.full = full; e.frame(); const d = new Uint8Array(e.cw * e.ch * 4); gl.bindFramebuffer(gl.FRAMEBUFFER, e.compT.fbo); gl.readPixels(0, 0, e.cw, e.ch, gl.RGBA, gl.UNSIGNED_BYTE, d); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return d; };
+    const clips = L.map(l => e.show.clips[e.rt[l.id].cur.clipId]), fx0 = L.map(l => ({ ...l.fx }));
+    for (const rt of Object.values(e.rt)) { rt.fadeT0 = 0; rt.fade = 0; }
+    const cases = { normal: {}, add: { blend: 'add' }, screen: { blend: 'screen' }, multiply: { blend: 'multiply' }, cadrage: { clip: { fit: 'contain', scale: 0.8, x: 0.3, y: -0.2, cropL: 0.1, cropT: 0.15 } }, rempli: { clip: { fit: 'cover', scale: 1.2 } }, tourne: { clip: { rot: 20 } }, effets: { fx: { hue: 0.3, pulse: 0.6, rgb: 0.4 } } };
+    for (const [n, k] of Object.entries(cases)) {
+      L.forEach((l, i) => { l.opacity = 0.7; l.blend = i && k.blend || 'normal'; l.fx = { ...fx0[i], ...k.fx }; Object.assign(clips[i], { fit: 'stretch', scale: 1, x: 0, y: 0, rot: 0, cropL: 0, cropT: 0 }, k.clip); });
+      const a = shot(false), b = shot(true); let pire = 0, vus = 0; for (let i = 0; i < a.length; i++) { pire = Math.max(pire, Math.abs(a[i] - b[i])); if (i % 4 < 3 && a[i]) vus++; } res[n] = [pire <= 3 || pire, vus > 1e5];
+    }
+    globalThis.Date.now = now; return res;
+  });
+  for (const [n, v] of Object.entries(r)) expect(v, n).toEqual([true, true]);
+  expect(Object.keys(r).length).toBe(8); expect(errors).toEqual([]);
 });

@@ -36,4 +36,5 @@ Windows de GitHub, sans carte graphique (2026-12-17, deux machines, deux ordres)
 | images/s par vidéo (25 demandées) | 0 à 4 | 25 |
 | images/s de la sortie | 9 à 49 | 19 à 37 |
 
-Avec 2 sorties, les deux versions calent sur cette machine. Ces chiffres ne disent rien d'un PC avec une vraie puce graphique.
+Mesures faites avant le dessin direct des clips simples : avec 2 sorties ou plus, les deux versions calaient. Depuis, sur la même sorte de machine,
+quatre petites fenêtres de sortie avec deux vidéos et un compte à rebours plein écran : 63 images/s chacune (avant : plus aucune réponse). Ces chiffres ne disent rien d'un PC avec une vraie puce graphique.

@@ -102,6 +102,19 @@ void main(){
   o = vec4(rgb*al, al);
 }`;
 
+/* Clip tout simple (ni effet, ni transition, ni rotation, ni forme) : même image que FRAG_SRC, sans ses calculs. Sur un PC sans vraie carte
+ * graphique, un compte à rebours ou une vidéo plein écran dans quatre sorties figeait tout, régie comprise. Voir simple(). */
+const FRAG_PLAIN = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 o;
+uniform sampler2D u_tex; uniform vec2 u_size, u_off; uniform vec4 u_rect, u_crop; uniform float u_alpha;
+void main(){
+  vec2 uv = (v_uv - u_rect.xy)/u_rect.zw, t = (uv - 0.5 - u_off)/u_size + 0.5;
+  if (uv.x < 0. || uv.x > 1. || uv.y < 0. || uv.y > 1. || t.x < 0. || t.x > 1. || t.y < 0. || t.y > 1.) { o = vec4(0.); return; }
+  vec4 c = texture(u_tex, mix(u_crop.xy, u_crop.zw, t)); float al = c.a*u_alpha;
+  o = vec4(c.rgb*al, al);
+}`;
+
 const FRAG_BLIT = `#version 300 es
 precision highp float;
 in vec2 v_uv; out vec4 o;
@@ -276,7 +289,7 @@ export class Engine {
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => location.reload());
     this.progs = {};
-    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES, light: FRAG_LIGHT })) this.progs[name] = this.program(frag);
+    for (const [name, frag] of Object.entries({ src: FRAG_SRC, plain: FRAG_PLAIN, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES, light: FRAG_LIGHT })) this.progs[name] = this.program(frag);
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer();
@@ -534,9 +547,14 @@ export class Engine {
     return [x0, this.ch - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
   }
 
+  /** Dessin sans effet, transition, rotation ni forme : le petit programme suffit. */
+  simple(clip, fx, rect, tr) {
+    if (this.full || tr || +clip.rot || (rect && (rect.rot || rect.shape || rect.H))) return false;
+    return +fx.bri === 1 && +fx.con === 1 && +fx.sat === 1 && ['hue', 'inv', 'mirror', 'pix', 'rgb', 'tintAmt', 'strobe', 'pulse', 'zoom', 'audio'].every(k => !+fx[k]);
+  }
   drawSource(e, clip, alpha, fx, env, rect, tr) {
-    const gl = this.gl, src = e.src, p = this.use('src'), u = p.u;
-    gl.uniform1i(u.u_tr, tr ? tr.code : 0); gl.uniform1f(u.u_trT, tr ? tr.t : 0); gl.uniform1f(u.u_trIn, tr?.in ? 1 : 0);
+    const gl = this.gl, src = e.src, plain = this.simple(clip, fx, rect, tr), p = this.use(plain ? 'plain' : 'src'), u = p.u;
+    if (!plain) gl.uniform1i(u.u_tr, tr ? tr.code : 0); if (!plain) { gl.uniform1f(u.u_trT, tr ? tr.t : 0); gl.uniform1f(u.u_trIn, tr?.in ? 1 : 0); }
     const cl = Math.min(0.45, Math.max(0, +clip.cropL || 0)), cr = Math.min(0.45, Math.max(0, +clip.cropR || 0));
     const ct = Math.min(0.45, Math.max(0, +clip.cropT || 0)), cb = Math.min(0.45, Math.max(0, +clip.cropB || 0));
     const Ac = rect ? rect.px / rect.py : this.cw / this.ch, As = (src.w * (1 - cl - cr)) / (src.h * (1 - ct - cb)) || Ac;
@@ -547,16 +565,17 @@ export class Engine {
     const k = Math.max(0.01, +clip.scale || 1);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex); gl.uniform1i(u.u_tex, 0);
     if (rect) gl.uniform4f(u.u_rect, rect.x, 1 - rect.y - rect.h, rect.w, rect.h); else gl.uniform4f(u.u_rect, 0, 0, 1, 1);
+    gl.uniform4f(u.u_crop, cl, cb, 1 - cr, 1 - ct);
+    gl.uniform2f(u.u_size, sx * k, sy * k);
+    gl.uniform2f(u.u_off, (+clip.x || 0) * 0.5, -(+clip.y || 0) * 0.5);
+    gl.uniform1f(u.u_alpha, alpha);
+    if (plain) return this.quad();
     gl.uniform2f(u.u_res, this.cw, this.ch); gl.uniform1f(u.u_rrot, rect ? rect.rot : 0); gl.uniform1i(u.u_zshape, rect ? rect.shape : 0);
     const H = rect?.H; gl.uniform1i(u.u_zq, H ? 1 : 0);
     if (H) { gl.uniform3f(u.u_zh0, H[0], H[1], H[2]); gl.uniform3f(u.u_zh1, H[3], H[4], H[5]); gl.uniform3f(u.u_zh2, H[6], H[7], H[8]); }
     this.bindMask(u, rect?.mask);
-    gl.uniform4f(u.u_crop, cl, cb, 1 - cr, 1 - ct);
-    gl.uniform2f(u.u_size, sx * k, sy * k);
-    gl.uniform2f(u.u_off, (+clip.x || 0) * 0.5, -(+clip.y || 0) * 0.5);
     gl.uniform1f(u.u_rot, (+clip.rot || 0) * Math.PI / 180);
     gl.uniform1f(u.u_aspect, Ac);
-    gl.uniform1f(u.u_alpha, alpha);
     gl.uniform1f(u.u_beat, env.beat); gl.uniform1f(u.u_audio, env.audio);
     gl.uniform1f(u.u_bri, fx.bri); gl.uniform1f(u.u_con, fx.con); gl.uniform1f(u.u_sat, fx.sat); gl.uniform1f(u.u_hue, fx.hue);
     gl.uniform1f(u.u_inv, fx.inv); gl.uniform1f(u.u_pix, fx.pix); gl.uniform1f(u.u_rgb, fx.rgb);
@@ -624,6 +643,21 @@ export class Engine {
       // fois toute la composition : avec dix zones sur un mur 4K, la carte graphique était à fond.
       const box = this.boxOf([rt.cur && curClip ? { r: curRect } : null, rt.prev && prevClip ? { r: prevRect } : null, opaqueRect ? { r: opaqueRect } : null]);
       if (box) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...box); }
+      const blend = () => {
+        if (layer.blend === 'add') gl.blendFunc(gl.ONE, gl.ONE);
+        else if (layer.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
+        else if (layer.blend === 'multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+        else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      };
+      // Un seul clip sur le calque (pas de fondu enchaîné ni de « Fond noir ») : dessiné directement dans la composition, sans image
+      // intermédiaire à effacer puis à recopier. Même résultat.
+      if (!this.full && !opaqueRect && !rt.prev && cur && cur.src.ready && t > 0) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo); gl.viewport(0, 0, this.cw, this.ch);
+        gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); blend();
+        this.drawSource(cur, curClip, t * Math.min(1, layer.opacity), layer.fx || NO_FX, env, curRect, null);
+        if (box) gl.disable(gl.SCISSOR_TEST);
+        continue;
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerT.fbo);
       gl.viewport(0, 0, this.cw, this.ch);
       gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -644,10 +678,7 @@ export class Engine {
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo);
       gl.viewport(0, 0, this.cw, this.ch);
-      if (layer.blend === 'add') gl.blendFunc(gl.ONE, gl.ONE);
-      else if (layer.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
-      else if (layer.blend === 'multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
-      else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      blend();
       const b = this.use('blit');
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.layerT.tex); gl.uniform1i(b.u.u_tex, 0);
       gl.uniform1f(b.u.u_mul, 1); gl.uniform1f(b.u.u_alpha, Math.min(1, layer.opacity));
