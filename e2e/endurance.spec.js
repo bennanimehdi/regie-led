@@ -221,3 +221,36 @@ test('beaucoup de vidéos ordinaires : 9 par colonne sur deux sorties, chacune d
   const txt = `démarrage des 18 vidéos : ${times.join(', ')} ms ; sortie ${ips} images/s`; info.annotations.push({ type: 'mesure', description: txt }); console.log(`MESURE ${process.platform} · ${txt}`);
   expect(errors).toEqual([]);
 });
+
+test('écran retour : diaporama, effet et chrono visibles ; la pause l’arrête ; reprendre un clip ne change pas ce qu’il montre @critical', async () => {
+  await load([], [[['a', 'b'], null]]);
+  const ids = await regie.evaluate(async () => {
+    const M = await import('/js/model.js'), j = await (await fetch('/api/show')).json(), s = j.show || j, L = {};
+    const add = (n, clip) => { const l = M.newLayer(n); clip.retour = true; s.clips[clip.id] = clip; s.layers.push(l); s.cells[l.id] = [clip.id, null]; L[n] = { l: l.id, c: clip.id }; };
+    add('video', M.newClip('video', { name: 'R', src: '/media/a.mp4', fit: 'stretch' }));
+    add('diapo', M.newClip('slideshow', { name: 'D', fit: 'stretch', items: [{ src: '/media/b.mp4', type: 'video', name: 'b' }] }));
+    add('effet', M.newClip('gen', { name: 'E', fit: 'stretch' }));
+    add('chrono', M.newClip('text', { name: 'C', mode: 'countdown' }));
+    Object.assign(s.scenes[0], { layers: s.layers, cells: s.cells }); s.outputs.push({ ...M.newOutput(s, 'retour'), id: 'retour', mode: 'retour', timer: { x: 0.6, y: 0.6, w: 0.38, h: 0.38 } });
+    await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(M.normalizeShow(s)) }); return L;
+  });
+  await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
+  const [w] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(() => { globalThis.open('output.html?out=retour'); })]);
+  w.on('pageerror', e => errors.push('retour : ' + e.message)); await w.waitForFunction(() => globalThis.__eng?.show);
+  // L'état est posé directement dans la fenêtre : seul ce qu'elle en fait est essayé ici.
+  const set = layers => w.evaluate(layers => { const e = globalThis.__eng; e.setState(e.show, { ...e.live, layers }); }, layers);
+  const on = (n, t0, x = {}) => ({ [ids[n].l]: { clipId: ids[n].c, t0, fade: 0, ...x } });
+  /** Luminosité la plus forte à gauche (visuel) et dans le cadre du chrono, dont le blanc des chiffres. */
+  const seen = () => w.evaluate(() => new Promise(ok => globalThis.requestAnimationFrame(() => { const c = globalThis.__eng.canvas, x = new globalThis.OffscreenCanvas(200, 100).getContext('2d'); x.drawImage(c, 0, 0, 200, 100); const top = (a, b, w, h, f) => { const d = x.getImageData(a, b, w, h).data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, f(d[i], d[i + 1], d[i + 2])); return m; }; ok([top(0, 0, 100, 50, Math.max) > 60, top(120, 60, 76, 38, Math.min) > 150].join()); })));
+  for (const n of ['video', 'diapo', 'effet']) { await set({ ...on(n, Date.now()), ...on('chrono', Date.now()) }); await expect.poll(seen, { timeout: 15_000, message: n }).toBe('true,true'); }
+  // Pause : la vidéo du retour s'arrête, puis repart.
+  const t0 = Date.now(); await set(on('video', t0)); const time = () => w.evaluate(() => [...globalThis.__eng.sources.values()].find(e => e.src.v && !e.src.idle)?.src.v.currentTime ?? -1);
+  await expect.poll(time, { timeout: 15_000 }).toBeGreaterThan(0.3); await set(on('video', t0, { pausedAt: Date.now() })); await w.waitForTimeout(400);
+  const a = await time(); await w.waitForTimeout(600); expect(await time()).toBe(a);
+  // Vidéo lancée avant le diaporama, mise en pause puis reprise : le retour garde le diaporama, lancé en dernier.
+  const now = Date.now(), pick = () => w.evaluate(() => globalThis.__eng.retourPick({ id: 'x' }).main);
+  await set({}); await w.waitForTimeout(200);                 // tout arrêté : la vidéo repart comme un vrai lancement
+  await set(on('video', now - 60_000)); await w.waitForTimeout(200); await set({ ...on('video', now - 60_000), ...on('diapo', now - 30_000) }); await expect.poll(pick).toBe(ids.diapo.c);
+  await set({ ...on('video', now - 5_000), ...on('diapo', now - 30_000) }); await w.waitForTimeout(300); expect(await pick()).toBe(ids.diapo.c);
+  expect(errors).toEqual([]);
+});

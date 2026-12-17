@@ -121,7 +121,7 @@ class VideoSource extends Base {
   seekLate() {
     const v = this.v, { a, b } = this.seg();
     if (!isFinite(b)) return;
-    const len = Math.max(0.1, b - a), el = (Date.now() - this.t0) / 1000 * v.playbackRate;
+    const len = Math.max(0.1, b - a), el = ((this.pausedAt || Date.now()) - this.t0) / 1000 * v.playbackRate;
     v.currentTime = this.loops() ? a + el % len : Math.min(a + el, Math.max(a, b - 0.05));
     this.lateSeek = false;
   }

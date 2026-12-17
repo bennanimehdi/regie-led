@@ -1148,7 +1148,7 @@ async function uploadFiles(files) {
         toast(/\.pdf$/i.test(f.name) ? `Lecture de « ${f.name} »…` : `Conversion de « ${f.name} »… L'application Office va s'ouvrir un instant ; cela peut prendre une minute.`, 'wait');
         docs.push(await importDoc(f));
       } else done.push(await uploadOne(f, p => toast(`Import ${i + 1}/${files.length} — ${Math.round(p * 100)} %`)));
-    } catch (e) { bad.push(f.name); toast(f.name + ' : ' + e.message, 'err'); }
+    } catch (e) { bad.push({ n: f.name, type: /non pris en charge/.test(e.message), msg: e.message }); toast(f.name + ' : ' + e.message, 'err'); }
   }
   addFiles([...done.map(d => d?.name), ...docs.map(d => d?.id && fileKeyDoc(d))]);
   await loadMedia(); renderLib();
@@ -1158,7 +1158,7 @@ async function uploadFiles(files) {
   const okDocs = docs.filter(d => d?.id);
   if (okDocs.length) toast(okDocs.length > 1 ? `${okDocs.length} documents ajoutés à la médiathèque : glisse-les sur une case ou une forme.` : `« ${baseName(okDocs[0].name)} » (${okDocs[0].pages} page${okDocs[0].pages > 1 ? 's' : ''}) ajouté à la médiathèque : glisse-le sur une case ou une forme.`);
   // À la fin, sinon la suite de l'import efface le message du fichier refusé avant qu'on l'ait lu.
-  if (bad.length && files.length > 1) toast(`${done.length + okDocs.length} fichier${done.length + okDocs.length > 1 ? 's importés' : ' importé'}, ${bad.length} refusé${bad.length > 1 ? 's' : ''} : ${bad.slice(0, 4).join(', ')}${bad.length > 4 ? '…' : ''}. Formats acceptés : mp4, mov, webm, images et documents.`, 'err');
+  if (bad.length && files.length > 1) toast(`${done.length + okDocs.length} fichier${done.length + okDocs.length > 1 ? 's importés' : ' importé'}, ${bad.length} refusé${bad.length > 1 ? 's' : ''} : ${bad.slice(0, 4).map(b => b.n).join(', ')}${bad.length > 4 ? '…' : ''}. ${bad.every(b => b.type) ? 'Formats acceptés : mp4, mov, webm, images et documents.' : bad.find(b => !b.type).msg}`, 'err');
   return done.map(d => media.find(m => m.name === d.name)).filter(Boolean);
 }
 function clipFromMedia(m) {
@@ -3083,7 +3083,7 @@ function remoteState() {
   };
   const scenes = show.scenes.map(sc => ({ id: sc.id, n: sc.name, cols: sc.id === show.sceneId ? show.cols : sc.cols, rows: [...sc.layers].reverse().map(l => ({ n: l.name, c: (sc.cells[l.id] || []).map(id => (id && add(id) ? id : null)) })) }));
   return { show: show.name || '', scenes, clips, quick: show.quick.filter(id => id && add(id)), zones: show.slices.map((z, i) => ({ id: z.id, n: `${i + 1} · ${z.name}` })), sceneId: show.sceneId, liveScene: live.sceneId,
-    prep: prepOn, pending: prepOn && prepDiffers(), pareil: !prepOn || (prepCue == null && (!live.sceneId || live.sceneId === show.sceneId) && !prepDiffers()), fige: previewLight, mire: !!live.test, live: seenOn(live.layers), staged: prepOn ? seenOn(prep.layers) : [], noir: !!live.blackout, cue: live.cue, cues: show.cues.map(c => c.name),
+    prep: prepOn, pending: prepOn && prepDiffers(), pareil: !prepOn || (prepCue == null && (!live.sceneId || live.sceneId === show.sceneId) && !prepDiffers()), fige: previewLight, mire: !!live.test, live: seenOn(live.layers), staged: prepOn ? seenOn(prep.layers) : [], noir: M.isDark(live, 'main'), cue: live.cue, cues: show.cues.map(c => c.name),
     sortie: show.outputs.some(x => outIsOpen(x.id)), marge: margin ? { level: margin.level, label: margin.label } : null, msg: remoteMsg };
 }
 /** Image à réduire pour un bouton de la télécommande (même image que la vignette de la grille). */

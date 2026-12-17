@@ -41,7 +41,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]   # serveur local : chemins et fichiers différents selon le système
+        # Serveur local : chemins et fichiers différents selon le système. Sans Mac GitHub (sans_mac), ni ici ni en G4.
+        os: ${{ fromJSON(inputs.sans_mac && '["ubuntu-latest","windows-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     steps:
@@ -139,7 +140,7 @@ jobs:
       - name: Chaque essai a vraiment réussi
         env:
           GH_TOKEN: ${{ github.token }}
-          ATTENDUS: ${{ inputs.sans_mac && 7 || 8 }}
+          ATTENDUS: ${{ inputs.sans_mac && 6 || 8 }}
         run: |
           # GitHub publie parfois le résultat d'un essai quelques secondes après sa fin : on relit jusqu'à 6 fois.
           for i in 1 2 3 4 5 6; do
