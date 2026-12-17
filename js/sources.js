@@ -600,7 +600,7 @@ class SlideshowSource extends Base {
       s.startedAt = null;
       this.subs.set(i, s);
     } else if (it.type === 'video') s.setClip({ ...s.clip, volume: +this.clip.volume || 0 });
-    if (startMs != null && s.startedAt !== startMs) { s.startedAt = startMs; s.start(startMs); }
+    if (startMs != null && s.startedAt !== startMs) { s.startedAt = startMs; s.pausedAt = this.pausedAt || 0; s.start(startMs); }      // pausedAt d'abord : start() cale la vidéo d'après lui
     return s;
   }
   update(now, env, tw, th) {

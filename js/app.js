@@ -107,7 +107,7 @@ function restoreLive() {
       l.sceneId = M.sceneById(show, s.live.sceneId) ? s.live.sceneId : show.sceneId;
       for (const layer of M.layersFor(show, l)) {
         const L = s.live.layers[layer.id];
-        if (L?.clipId && show.clips[L.clipId]) l.layers[layer.id] = { clipId: L.clipId, t0: +L.t0 || Date.now(), fade: L.fade, ...(L.tr ? { tr: L.tr } : {}), ...(L.pausedAt ? { pausedAt: +L.pausedAt } : {}) };
+        if (L?.clipId && show.clips[L.clipId]) l.layers[layer.id] = { clipId: L.clipId, t0: +L.t0 || Date.now(), fade: L.fade, ...(L.tr ? { tr: L.tr } : {}), ...(L.pausedAt ? { pausedAt: +L.pausedAt } : {}), ...(L.at ? { at: +L.at } : {}) };
       }
       l.cue = Number.isInteger(s.live.cue) && s.live.cue < show.cues.length ? s.live.cue : -1;
       l.mute = !!s.live.mute;                                // son coupé : il le reste après un rechargement
@@ -178,7 +178,7 @@ function take() {
     const f = show.take?.mode === 'cut' ? 0 : (show.take?.dur ?? prep.layers[l.id]?.fade);      // transition choisie sous le bouton « Envoyer »
     const tr = show.take?.mode && show.take.mode !== 'cut' && show.take.mode !== 'fade' ? show.take.mode : null;
     live.layers[l.id] = { clipId: ok, t0: now, ...(f != null ? { fade: f } : {}), ...(tr ? { tr } : {}) }; n++;
-    if (prep.layers[l.id]) prep.layers[l.id] = { ...prep.layers[l.id], t0: now, pausedAt: undefined };   // la préparation se cale sur le mur : même départ (vidéo, compte à rebours)
+    if (prep.layers[l.id]) prep.layers[l.id] = { ...prep.layers[l.id], t0: now, at: undefined, pausedAt: undefined };   // la préparation se cale sur le mur : même départ (vidéo, compte à rebours)
   }
   if (prepCue != null && show.cues[prepCue]) {
     const cue = show.cues[prepCue];
@@ -275,6 +275,7 @@ function pauseToggle(clip) {
   const now = Date.now(); let liveTouched = false;
   for (const l of show.layers) for (const [L, isLive] of [[prepOn ? prep.layers[l.id] : null, false], [live.layers[l.id], true]]) {
     if (!L || L.clipId !== clip.id) continue;
+    L.at ||= L.t0;                                       // l'instant du lancement reste : l'écran retour montre le clip lancé en dernier, pas repris en dernier
     if (st.paused) { L.t0 += now - L.pausedAt; delete L.pausedAt; } else L.pausedAt = now;
     if (isLive) liveTouched = true;
   }
@@ -290,7 +291,7 @@ function restartClip(clip) {
   const now = Date.now(), wait = clip.type === 'text' && clip.mode === 'countdown' && clip.hold !== false; let n = 0, liveTouched = false;
   for (const l of show.layers) for (const [L, isLive] of [[prepOn ? prep.layers[l.id] : null, false], [live.layers[l.id], true]]) {
     if (!L || L.clipId !== clip.id) continue;
-    L.t0 = now; if (wait) L.pausedAt = now; else delete L.pausedAt; n++; if (isLive) liveTouched = true;
+    L.at ||= L.t0; L.t0 = now; if (wait) L.pausedAt = now; else delete L.pausedAt; n++; if (isLive) liveTouched = true;
   }
   if (!n) return toast('Ce clip n\'est pas en cours : lance-le d\'abord.', 'err');
   if (liveTouched) commit(false);
@@ -2607,7 +2608,7 @@ function bindInspector() {
       if (act === 'vid-jump') {                                    // la vidéo en cours repart de cet instant : on recule son heure de lancement
         const rel = Math.max(0, pos - (+clip.start || 0)) / (+clip.speed || 1) * 1000, t0 = Date.now() - rel;   // la source se cale sur « maintenant − t0 »
         let n = 0;
-        for (const l of show.layers) for (const L of [prep.layers[l.id], live.layers[l.id]]) if (L?.clipId === clip.id) { L.t0 = t0; n++; }
+        for (const l of show.layers) for (const L of [prep.layers[l.id], live.layers[l.id]]) if (L?.clipId === clip.id) { L.at ||= L.t0; L.t0 = t0; n++; }
         if (n) { commit(false); toast(`Lecture reprise à ${fmtT(pos)}.`); } else { toast('Cette vidéo n\'est pas en cours de lecture.', 'err'); }
         return;
       }

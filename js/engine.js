@@ -415,10 +415,10 @@ export class Engine {
       if (key === rt.key) continue;
       const first = rt.key === null;
       rt.key = key;
+      rt.at = +L.at || L.t0;                               // instant du lancement (la régie le garde à la pause, à la reprise et sur « Recommencer ») : voir retourPick
       rt.t0 = L.t0;                                        // aussi pour une relance : l'écran retour y lit le départ du chrono
       if (rt.cur && rt.cur.clipId === clipId) { rt.cur.t0 = L.t0; restarts.push({ rt, t0: L.t0, clip: show.clips[clipId] }); continue; }   // relance du même clip (aussi pause / reprise)
       rt.prev = rt.started ? rt.cur : rt.prev;
-      rt.at = L.t0;                                        // lancement du clip (une reprise ou « Recommencer » ne le change pas) : voir retourPick
       rt.cur = clipId ? { clipId, t0: L.t0, layer: layer.id } : null;
       rt.fade = Math.max(0, +(L.fade ?? layer.fade ?? 0.5)) * 1000;
       rt.tr = L.tr || 'fade';
@@ -468,11 +468,12 @@ export class Engine {
       sid = null;
       for (const [id, e] of this.sources) if (id !== avoid && e.share === k && e.t0 === t0) { sid = id; break; }
       // Pas encore ouverte (calques masqués ici) : même lecture que l'autre calque lancé au même instant, pour n'en ouvrir qu'une plus tard.
-      if (!sid) for (const x of Object.values(this.rt)) if (x !== rt && x.cur?.sid && x.cur.sid !== avoid && x.cur.t0 === t0 && this.shareKey(this.show.clips[x.cur.clipId]) === k) { sid = x.cur.sid; break; }
+      if (!sid) for (const x of Object.values(this.rt)) if (x !== rt && x.cur?.sid && x.cur.sid !== avoid && !this.sources.has(x.cur.sid) && x.cur.t0 === t0 && this.shareKey(this.show.clips[x.cur.clipId]) === k) { sid = x.cur.sid; break; }
       sid ||= 'v' + (++this.sidN) + ':' + rt.cur.clipId;
     }
     rt.cur.sid = sid;
-    if (later) return;                                       // calque inutile ici : rien à ouvrir (voir sourceOf s'il le redevient)
+    // Calque inutile ici : rien à ouvrir (voir sourceOf s'il le redevient). Mais un clip relancé juste après son arrêt a encore sa source : elle repart.
+    if (later && !this.sources.has(sid)) return;
     const fresh = !this.sources.has(sid), e = this.source(sid, now, clip);
     if (!e) return;
     if (k) e.share = k;

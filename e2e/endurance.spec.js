@@ -261,7 +261,19 @@ test('écran retour : diaporama, effet et chrono visibles ; la pause l’arrête
   const now = Date.now(), pick = () => w.evaluate(() => globalThis.__eng.retourPick({ id: 'x' }).main);
   await set({}); await w.waitForTimeout(200);                 // tout arrêté : la vidéo repart comme un vrai lancement
   await set(on('video', now - 60_000)); await w.waitForTimeout(200); await set({ ...on('video', now - 60_000), ...on('diapo', now - 30_000) }); await expect.poll(pick).toBe(ids.diapo.c);
-  await set({ ...on('video', now - 5_000), ...on('diapo', now - 30_000) }); await w.waitForTimeout(300); expect(await pick()).toBe(ids.diapo.c);
+  await set({ ...on('video', now - 5_000, { at: now - 60_000 }), ...on('diapo', now - 30_000) }); await w.waitForTimeout(300); expect(await pick()).toBe(ids.diapo.c);
+  await set({ ...on('video', Date.now()), ...on('diapo', now - 30_000) }); await expect.poll(pick).toBe(ids.video.c);      // relancée pour de bon : elle revient
+  // La régie garde cet instant à la pause, à la reprise et sur « Recommencer ».
+  await regie.evaluate(() => { globalThis.__st = []; new globalThis.BroadcastChannel('regie-led').onmessage = e => { if (e.data?.live) globalThis.__st.push(e.data.live.layers); }; });
+  const sent = () => regie.evaluate(l => { const L = globalThis.__st.at(-1)?.[l]; return L ? [!!L.at && L.at < L.t0, !!L.pausedAt].join() : ''; }, ids.video.l);
+  await regie.locator(`#grid .cell[data-clip="${ids.video.c}"]`).first().click();
+  for (const want of ['false,true', 'true,false']) { await regie.locator('[data-act="pause-toggle"]').first().click(); await expect.poll(sent).toBe(want); await regie.waitForTimeout(300); }
+  // Diaporama avec vidéo : à la reprise après une pause, sa vidéo repart là où elle s'était arrêtée.
+  const d0 = Date.now(); await set({}); await w.waitForTimeout(200); await set(on('diapo', d0));
+  const sub = () => w.evaluate(() => { const s = [...globalThis.__eng.sources.values()].flatMap(e => [...(e.src.subs?.values() || [])]).find(x => x.v); return s ? s.v.currentTime : -1; });
+  await w.waitForTimeout(200); expect(await sub()).toBeLessThan(leger ? 1.5 : 0.9);                     // relancé juste après son arrêt : il repart du début
+  await expect.poll(sub, { timeout: 15_000, intervals: [50] }).toBeGreaterThan(1.2); const p0 = Date.now(); await set(on('diapo', d0, { pausedAt: p0 })); await w.waitForTimeout(1000);
+  const stop = await sub(); await set(on('diapo', d0 + Date.now() - p0)); await w.waitForTimeout(150); expect(await sub()).toBeGreaterThan(stop - 0.3);
   expect(errors).toEqual([]);
 });
 
