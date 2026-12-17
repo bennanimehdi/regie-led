@@ -13,7 +13,7 @@
  *   customOut : false = la sortie HDMI est la composition telle quelle ; true = chaque zone est posée à son `dst`
  *   master: {opacity}
  * }
- * live = { layers:{layerId:{clipId,t0,fade}}, blackout, mute, test, cue, beat0 }   — ce qui joue maintenant (mute : son de sortie coupé)
+ * live = { layers:{layerId:{clipId,t0,fade}}, blackout, mute, test, cue, beat0, dark }   — ce qui joue maintenant (mute : son de sortie coupé)
  * conductors: [{id, name, cues, pos}], condId — plusieurs conducteurs ; show.cues = la liste du conducteur ouvert (même tableau)
  */
 
@@ -252,7 +252,15 @@ export function normalizeShow(s) {
 export const mainOutput = () => ({ id: 'main', name: 'LED principale', mode: 'comp', zoneId: '', hidden: [], screen: '' });
 export function outputById(show, id) { return (show.outputs || []).find(o => o.id === (id || 'main')) || show.outputs?.[0] || mainOutput(); }
 export function newOutput(show, name) { return { id: uid(), name: name || 'Sortie ' + ((show.outputs?.length || 1) + 1), mode: 'comp', zoneId: '', hidden: [], screen: '' }; }
-export function emptyLive() { return { layers: {}, blackout: false, mute: false, test: false, cue: -1, beat0: Date.now(), sceneId: '' }; }
+/** Sortie éteinte ? « Noir » les éteint toutes ; live.dark = exceptions { idSortie: true éteinte | false allumée }. */
+export function isDark(live, id = 'main') { return live?.dark?.[id] ?? !!live?.blackout; }
+/** Éteint ou rallume une seule sortie. Toutes dans le même état = simple « Noir » (ou plus de noir du tout), sans exception. */
+export function setDark(show, live, id, on) {
+  const ids = (show.outputs?.length ? show.outputs : [mainOutput()]).map(o => o.id), now = Object.fromEntries(ids.map(i => [i, i === id ? !!on : isDark(live, i)]));
+  if (ids.every(i => now[i] === now[ids[0]])) { live.blackout = now[ids[0]]; live.dark = {}; return; }
+  live.dark = Object.fromEntries(ids.filter(i => now[i] !== !!live.blackout).map(i => [i, now[i]]));
+}
+export function emptyLive() { return { layers: {}, blackout: false, dark: {}, mute: false, test: false, cue: -1, beat0: Date.now(), sceneId: '' }; }
 
 /** Fait de la scène `id` la scène en cours d'édition : show.layers / cells / cols pointent sur ses tableaux. */
 export function bindScene(show, id) {

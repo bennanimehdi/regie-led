@@ -3,31 +3,34 @@
  *
  * Chaque point surveillé donne une charge (0 = rien, 1 = limite) ; la plus haute décide de la marge (100 % − charge).
  * - carte graphique et préparation des images : temps mesuré dans la sortie, comparé au temps disponible entre deux images ;
- * - décodage : pixels de vidéo lus par seconde. La capacité réelle de la carte est inconnue, donc ce point ne peut pas, seul,
- *   annoncer la limite (plafond DECODE_MAX) : il faut qu'un autre signe le confirme ;
+ * - décodage : pixels de vidéo lus par seconde. La capacité réelle de la puce est inconnue : elle s'apprend. Dix secondes fluides
+ *   prouvent qu'elle fait au moins autant ; des images perdues pendant dix secondes montrent sa limite. Tant que rien n'est prouvé,
+ *   ce point dit au plus « moyenne » (DECODE_MAX) : un M3 Max lit sans peine six 4K à 60 images/s, là où un petit PC cale à deux ;
  * - processeur, chaleur, mémoire (sur batterie : réserve comptée un peu plus juste, et le chargeur est rappelé) ; avance de lecture des vidéos (disque lent, OneDrive) ;
  * - signes déjà visibles sur 10 s : images en retard, images de vidéo perdues. */
 
-export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.85;
+import { memLimit } from './health.js';
+
+export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.75;
 const WINDOW = 10, WARMUP = 4, SKIP = 5;       // SKIP : secondes ignorées à l'ouverture d'une sortie (toujours hachées)
 const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
 /** Mémoire des dernières secondes (une par régie). */
-export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0, alertAt: 0, n: 0 }; }
+export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0, alertAt: 0, n: 0, best: 0, limit: 0 }; }
 
 /** Charges d'une seconde. s = { outs: [{ name, fps, ref, late, dropped, gpuMs, workMs, hidden, vids: [{ id, name, w, h, fps, ahead }] }], machine } */
-export function loadsOf(s) {
+export function loadsOf(s, st = {}) {
   const m = s.machine || {}, outs = s.outs.filter(o => !o.hidden), vids = outs.flatMap(o => o.vids || []);
   const budget = o => 1000 / Math.min(60, Math.max(24, o.ref || 60));
   const px = vids.reduce((a, v) => a + v.w * v.h * (v.fps || 0), 0);
-  const cap = m.hwDecode === false ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : DECODE_HW;
+  const cpuDec = m.hwDecode === false, cap = st.limit || Math.max(cpuDec ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : DECODE_HW, (st.best || 0) / 0.6);
   return {
     gpu: outs.reduce((a, o) => a + (o.gpuMs || 0) / budget(o), 0) * 0.9,             // × 0,9 : une carte peu chargée ralentit d'elle-même et paraît plus occupée
     work: Math.max(0, ...outs.map(o => (o.workMs || 0) / budget(o))),
-    decode: Math.min(DECODE_MAX, px / cap),
+    decode: Math.min(st.limit || cpuDec ? 0.85 : DECODE_MAX, px / cap),
     cpu: Math.max(m.cpu || 0, m.sysCpu || 0) / 95,
     heat: { fair: 0.5, serious: 0.85, critical: 1 }[m.thermal] || 0,
-    mem: (m.mem || 0) / 6000,
+    mem: (m.mem || 0) / memLimit(m),
     disk: vids.some(v => v.ahead != null && v.ahead < 0.5) ? 0.85 : 0,
   };
 }
@@ -38,15 +41,23 @@ export function marginStep(st, s, now = Date.now()) {
   if (!outs.length) { st.hist.length = 0; st.level = 'ok'; st.n = 0; return null; }
   const wait = { pct: null, level: 'ok', label: 'mesure en cours…', cause: '', advice: '', note: '', alert: false };
   if (++st.n <= SKIP) return wait;
-  st.hist.push({ loads: loadsOf(s), late: Math.max(...outs.map(o => o.late || 0)), dropped: outs.reduce((a, o) => a + (o.dropped || 0), 0), slow: outs.some(o => o.ref && o.fps < Math.min(60, o.ref) * 0.85) });
+  const px = outs.flatMap(o => o.vids || []).reduce((a, v) => a + v.w * v.h * (v.fps || 0), 0);
+  st.hist.push({ px, loads: loadsOf(s, st), late: Math.max(...outs.map(o => o.late || 0)), dropped: outs.reduce((a, o) => a + (o.dropped || 0), 0), stuck: outs.some(o => o.stuck?.length), slow: outs.some(o => o.ref && o.fps < Math.min(60, o.ref) * 0.85) });
   if (st.hist.length > WINDOW) st.hist.shift();
   if (st.hist.length < WARMUP) return wait;
 
   const keys = Object.keys(st.hist[0].loads), mean = Object.fromEntries(keys.map(k => [k, avg(st.hist.map(h => h.loads[k])) * (s.machine?.onBattery && k !== 'mem' && k !== 'decode' ? 1.15 : 1)]));   // sur batterie, la puissance peut baisser d'un coup
   // Une ou deux secondes isolées (lancement d'un clip, changement de scène) ne comptent pas : il en faut au moins trois sur dix.
   const hits = f => st.hist.filter(f).length;
-  const late = hits(h => h.late >= 2), drop = hits(h => h.dropped >= 2), slow = hits(h => h.slow), sign = Math.max(late, drop, slow);
+  const late = hits(h => h.late >= 2), drop = hits(h => h.dropped >= 2 || h.stuck), slow = hits(h => h.slow), sign = Math.max(late, drop, slow);
   const seen = sign >= 5 ? 1 : sign >= 3 ? 0.85 : 0;
+  if (st.hist.length === WINDOW) {                                                   // capacité de décodage apprise (voir plus haut)
+    const mid = avg(st.hist.map(h => h.px));
+    if (!sign) { st.best = Math.max(st.best, mid); if (mid > st.limit * 0.95) st.limit = 0; }
+    else if (drop >= 8 && late < 3 && slow < 3 && mid > 60e6 && !st.hist.some(h => h.loads.disk)) {      // disque lent : rien à apprendre sur la puce
+      const l = avg(st.hist.filter(h => h.dropped >= 2).map(h => h.px)); if (l >= st.best) st.limit = l;
+    }      // la sortie est fluide, seules les vidéos perdent des images
+  }
   const [top, topLoad] = Object.entries(mean).sort((a, b) => b[1] - a[1])[0];
   const load = Math.max(seen, topLoad), pct = Math.round(100 * Math.max(0, 1 - load));
   // Hystérésis de 5 points : la jauge ne clignote pas entre deux états.
@@ -54,8 +65,9 @@ export function marginStep(st, s, now = Date.now()) {
   const level = pct <= (st.level === 'bad' ? 10 : 5) ? 'bad' : pct <= 20 + k ? 'warn' : 'ok';
   st.since = level === st.level ? st.since + 1 : 0; st.level = level;
   const label = level === 'bad' ? 'épuisée' : level === 'warn' ? 'faible' : pct < 45 ? 'moyenne' : 'bonne';
-  // Aucun point chargé mais des saccades : un ralentissement qui ne vient pas de la régie.
-  const key = seen > topLoad && topLoad < 0.55 ? 'other' : top;
+  // Des images de vidéo perdues alors que la sortie reste fluide : c'est la lecture des vidéos. Des saccades sans aucun point chargé :
+  // cause inconnue, on le dit, sans accuser un autre logiciel.
+  const key = seen > topLoad && drop > Math.max(late, slow) ? 'lost' : seen > topLoad && topLoad < 0.55 ? 'other' : top;
   const alert = level !== 'ok' && st.since === 3 && now - st.alertAt > 120000;      // dure depuis 3 s ; au plus un message toutes les 2 min
   if (alert) st.alertAt = now;
   return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), note: s.machine?.onBattery ? 'Ordinateur sur batterie : il se bride pour économiser, branche le chargeur.' : '', alert };
@@ -77,7 +89,8 @@ function explain(key, s, outs) {
     case 'heat': return { cause: 'ordinateur chaud : il se bride pour refroidir', advice: 'surélève-le, dégage les aérations, éloigne-le des projecteurs' };
     case 'mem': return { cause: `la régie utilise ${((m.mem || 0) / 1024).toFixed(1).replace('.', ',')} Go de mémoire`, advice: 'dès une pause, ferme et rouvre la régie' };
     case 'disk': return { cause: `${list(names) || 'une vidéo'} n'${names.length > 1 ? 'ont' : 'a'} presque plus d'avance de lecture : disque lent ou OneDrive`, advice: 'garde les vidéos sur le disque de l\'ordinateur, pas sur une clé USB ni OneDrive' };
-    case 'other': return { cause: 'ralentissements courts qui ne viennent pas de la régie (Windows, pilote ou autre logiciel)', advice: 'ferme les autres logiciels et coupe les mises à jour' };
+    case 'lost': return { cause: `${n > 1 ? `${n} vidéos lues en même temps` : n ? 'la vidéo en cours' : 'changement de vidéos'} : des images sont perdues, l'ordinateur n'arrive plus à tout lire${big ? ` (la plus lourde : « ${big.name} », ${big.w}×${big.h})` : ''}`, advice: lighter };
+    case 'other': return { cause: 'des saccades, sans surcharge visible dans la régie : cause inconnue', advice: 'appuie sur ⚑ Problème quand ça arrive, pour garder une trace ; par prudence, ferme les autres logiciels' };
     default: return { cause: '', advice: '' };
   }
 }

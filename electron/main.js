@@ -28,6 +28,9 @@ app.setName('Régie LED');
 app.setAppUserModelId('ma.bennanievents.regieled');
 // Application de bureau : pas de « clic obligatoire » avant de jouer du son. La fenêtre de sortie ne reçoit jamais de clic, son
 // contexte audio (vumètres) restait suspendu, avec des erreurs AudioContext dans le journal, et une vidéo pouvait démarrer muette.
+// Chromium n'ouvre que 6 connexions à la fois vers une adresse, toutes fenêtres comprises. Avec 9 vidéos par scène sur deux sorties, une
+// vidéo attendait 1 à 10 s sa place avant d'être seulement demandée, sur un ordinateur qui avait de la marge. Serveur local : pas de limite.
+app.commandLine.appendSwitch('ignore-connections-limit', 'localhost,127.0.0.1');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 if (process.env.REGIE_LED_PROFILE) app.setPath('userData', process.env.REGIE_LED_PROFILE);   // essais : un 2e exemplaire à côté de l'application installée
 if (!app.requestSingleInstanceLock()) app.quit();
@@ -232,7 +235,7 @@ ipcMain.handle('regie:metrics', () => {
   let thermal = 'unknown'; try { thermal = powerMonitor.getCurrentThermalState?.() || 'unknown'; } catch { /* pas sur ce système */ }
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
-    gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, sysCpu: systemCpu(),
+    gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, memTotal: Math.round(os.totalmem() / 1048576), sysCpu: systemCpu(),
     gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow,
     // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
     outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };

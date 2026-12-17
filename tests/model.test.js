@@ -79,3 +79,14 @@ assert.deepEqual(fresh.quick, [null, null, null]);                 // sans elles
 assert.equal(fresh.outputs.length, 1); assert.equal(fresh.outputs[0].id, 'main'); assert.ok(fresh.layers.length >= 1);
 
 console.log('OK — modèle et géométrie');
+
+{ // « Noir » et exception par sortie
+  const show = { outputs: [{ id: 'main' }, { id: 'a' }, { id: 'b' }] }, live = M.emptyLive(), st = () => ['main', 'a', 'b'].map(i => M.isDark(live, i));
+  live.blackout = true; assert.deepEqual(st(), [true, true, true]);
+  M.setDark(show, live, 'a', false); assert.deepEqual(st(), [true, false, true]); assert.equal(live.blackout, true);
+  M.setDark(show, live, 'a', true); assert.deepEqual([st(), live.dark], [[true, true, true], {}]);
+  M.setDark(show, live, 'a', false); M.setDark(show, live, 'b', false); M.setDark(show, live, 'main', false);
+  assert.deepEqual([st(), live.blackout, live.dark], [[false, false, false], false, {}]);       // tout rallumé une par une = plus de noir
+  M.setDark(show, live, 'b', true); assert.deepEqual([st(), live.blackout], [[false, false, true], false]);
+  assert.equal(M.isDark({ blackout: true }, 'x'), true);                                        // état d'une ancienne version, sans « dark »
+}

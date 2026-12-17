@@ -6,7 +6,8 @@
  *   3. present('comp')   affiche la composition telle quelle (aperçu) ;
  *      present('output') découpe la composition en zones et pose chaque zone sur la sortie HDMI (mapping).
  */
-import { transitionCode, hexToRgb, sliceMatrix, SHAPE_INDEX, shapePoints, shapeGroups, validPoly, fullQuad, zoneQuad, zonePoint, squareToQuad, newClip, isTimerClip, RETOUR_TIMER } from './model.js';
+import { MIRROR_FRESH } from './mirror.js';
+import { transitionCode, hexToRgb, sliceMatrix, SHAPE_INDEX, shapePoints, shapeGroups, validPoly, fullQuad, zoneQuad, zonePoint, squareToQuad, newClip, isTimerClip, RETOUR_TIMER, isDark } from './model.js';
 import { createSource, sourceSig } from './sources.js';
 
 const VERT = `#version 300 es
@@ -99,6 +100,19 @@ void main(){
   float al = c.a*u_alpha;
   if (u_strobe > 0.) al *= step(fract(u_beat*u_strobe), 0.5);
   o = vec4(rgb*al, al);
+}`;
+
+/* Clip tout simple (ni effet, ni transition, ni rotation, ni forme) : même image que FRAG_SRC, sans ses calculs. Sur un PC sans vraie carte
+ * graphique, un compte à rebours ou une vidéo plein écran dans quatre sorties figeait tout, régie comprise. Voir simple(). */
+const FRAG_PLAIN = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 o;
+uniform sampler2D u_tex; uniform vec2 u_size, u_off; uniform vec4 u_rect, u_crop; uniform float u_alpha;
+void main(){
+  vec2 uv = (v_uv - u_rect.xy)/u_rect.zw, t = (uv - 0.5 - u_off)/u_size + 0.5;
+  if (uv.x < 0. || uv.x > 1. || uv.y < 0. || uv.y > 1. || t.x < 0. || t.x > 1. || t.y < 0. || t.y > 1.) { o = vec4(0.); return; }
+  vec4 c = texture(u_tex, mix(u_crop.xy, u_crop.zw, t)); float al = c.a*u_alpha;
+  o = vec4(c.rgb*al, al);
 }`;
 
 const FRAG_BLIT = `#version 300 es
@@ -275,7 +289,7 @@ export class Engine {
     canvas.addEventListener('webglcontextlost', e => { e.preventDefault(); this.lost = true; });
     canvas.addEventListener('webglcontextrestored', () => location.reload());
     this.progs = {};
-    for (const [name, frag] of Object.entries({ src: FRAG_SRC, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES, light: FRAG_LIGHT })) this.progs[name] = this.program(frag);
+    for (const [name, frag] of Object.entries({ src: FRAG_SRC, plain: FRAG_PLAIN, blit: FRAG_BLIT, map: FRAG_MAP, gen: FRAG_GEN, frames: FRAG_FRAMES, light: FRAG_LIGHT })) this.progs[name] = this.program(frag);
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
     const buf = gl.createBuffer();
@@ -290,8 +304,11 @@ export class Engine {
     this.audio = 0.5;               // niveau sonore 0..1 (0,5 = neutre tant que le micro est coupé)
     this.sinkId = '';               // périphérique de sortie du son (fenêtre de sortie ; '' = celui du Mac)
     this.hideLayers = null;         // Set d'ids de calques à ne pas rendre (sortie secondaire : retour, autre salle) ; null = tous
+    this.outId = 'main';            // sortie dessinée : « Noir » peut en épargner une (live.dark)
+    this.ownView = false;           // aperçu d'une autre sortie, dont les calques masqués diffèrent du mur : ne pas y mettre l'image du mur
+    this.only = null;               // ce que cette sortie montre vraiment : null = toute la composition, { zone: id } ou { retour: true } (voir skipped)
     this.silent = false;            // sortie secondaire : jamais de son (le son ne sort que par la sortie principale)
-    this.master = 1; this.fps = 0; this._frames = 0; this._fpsT = performance.now(); this._last = performance.now();
+    this.master = 1; this.light = 1; this.fps = 0; this._frames = 0; this._fpsT = performance.now(); this._last = performance.now();
     this.mire = { cv: document.createElement('canvas'), tex: this.newTex(), sig: '' };
     this.masks = new Map();                                     // zoneId → {sig, tex} : masque d'une forme libre (dessinée à la main)
     const bt = this.newTex();                                   // 1 pixel noir opaque : le « fond noir » d'une zone
@@ -365,6 +382,29 @@ export class Engine {
   /** Rapproche l'état de lecture de chaque calque de ce que demande `live` (lancement, fondu, arrêt). */
   /** Calques à rendre : ceux de la scène que l'état de lecture désigne (live.sceneId), sinon la scène en cours d'édition. */
   layers() { const { show, live } = this; return (live?.sceneId && show.scenes?.find(s => s.id === live.sceneId)?.layers) || show.layers; }
+  /** Calque inutile à cette fenêtre : masqué, hors de la seule zone montrée, ou écran retour (qui prend ses fichiers lui-même). Ni
+   *  dessiné ni décodé. Avant, chaque sortie relisait toutes les vidéos du mur : avec quatre sorties, 18 lectures de 4K pour 10
+   *  utiles, et le mur principal tombait de 58 à 15 images par seconde et par vidéo. */
+  skipped(layer, rt) {
+    if (this.hideLayers?.has(layer.id)) return true;
+    const o = this.only; if (!o) return false;
+    if (o.retour) return true;
+    const zr = this.zoneRect({ zone: o.zone }, null); if (!zr) return false;
+    const rects = [rt.cur, rt.prev].filter(Boolean).map(x => ({ r: this.zoneRect(layer, this.show.clips[x.clipId]) }));
+    if (rects.length && layer.opaque && layer.zone) { const r = this.zoneRect(layer, null); if (r) rects.push({ r }); }      // « Fond noir » : le calque couvre aussi sa propre zone
+    const a = rects.length && this.boxOf(rects), b = this.boxOf([{ r: zr }]);
+    if (!rects.length || !a || !b) return false;                    // calque plein écran : utile
+    const m = 4;                                                    // boxOf ajoute 2 px de chaque côté : deux zones bord à bord ne se recouvrent pas
+    return a[0] + m >= b[0] + b[2] || b[0] + m >= a[0] + a[2] || a[1] + m >= b[1] + b[3] || b[1] + m >= a[1] + a[3];
+  }
+  /** Source d'un clip de calque ; ouverte maintenant (calque de nouveau utile), elle démarre calée sur le lancement du clip. */
+  sourceOf(x, clip, now) {
+    const id = x.sid || x.clipId, old = this.sources.get(id), e = this.source(id, now, clip);
+    if (e && e !== old) { const k = this.shareKey(clip); if (k) e.share = k; e.t0 = x.t0 || now; e.src.pausedAt = this.pausedOf(x); e.src.start(e.t0); }
+    return e;
+  }
+  /** Instant de pause du clip d'un calque (0 = il joue). À poser avant start() : une vidéo rouverte en pause se cale sur l'image arrêtée. */
+  pausedOf(x) { const L = this.live?.layers?.[x.layer]; return L?.clipId === x.clipId && +L.pausedAt || 0; }
   syncLayers(now) {
     const { show, live } = this, layers = this.layers(), restarts = [];
     for (const layer of layers) {
@@ -375,28 +415,30 @@ export class Engine {
       if (key === rt.key) continue;
       const first = rt.key === null;
       rt.key = key;
-      if (rt.cur && rt.cur.clipId === clipId) { restarts.push({ rt, t0: L.t0, clip: show.clips[clipId] }); continue; }   // relance du même clip (aussi pause / reprise)
+      rt.at = +L.at || L.t0;                               // instant du lancement (la régie le garde à la pause, à la reprise et sur « Recommencer ») : voir retourPick
+      rt.t0 = L.t0;                                        // aussi pour une relance : l'écran retour y lit le départ du chrono
+      if (rt.cur && rt.cur.clipId === clipId) { rt.cur.t0 = L.t0; restarts.push({ rt, t0: L.t0, clip: show.clips[clipId] }); continue; }   // relance du même clip (aussi pause / reprise)
       rt.prev = rt.started ? rt.cur : rt.prev;
-      rt.cur = clipId ? { clipId } : null;
-      rt.t0 = L.t0;
+      rt.cur = clipId ? { clipId, t0: L.t0, layer: layer.id } : null;
       rt.fade = Math.max(0, +(L.fade ?? layer.fade ?? 0.5)) * 1000;
       rt.tr = L.tr || 'fade';
       rt.started = false;
       rt.late = first || now - L.t0 > rt.fade + 2500;      // fenêtre ouverte en cours de show : pas de fondu
-      if (rt.cur) this.launch(rt, show.clips[clipId], L.t0, now);
+      if (rt.cur) this.launch(rt, show.clips[clipId], L.t0, now, null, this.skipped(layer, rt));
     }
     for (const id of Object.keys(this.rt)) if (!layers.some(l => l.id === id)) delete this.rt[id];
     // Relances : une vidéo partagée repart sur place si tous ses calques repartent au même instant (scène relancée, mise en
     // pause ensemble) ; sinon le calque relancé prend sa propre lecture et les autres zones continuent sans à-coup.
     const done = new Set();
     for (const r of restarts) {
+      if (!this.sources.has(r.rt.cur.sid)) { this.launch(r.rt, r.clip, r.t0, now, r.rt.cur.sid, true); continue; }   // calque inutile à cette sortie : rien d'ouvert
       const sid = r.rt.cur.sid, k = this.sources.get(sid)?.share;
       // Une autre lecture de la même vidéo vient de repartir au même instant : ce calque la rejoint (les lectures se regroupent).
       const join = k && [...this.sources].find(([id, e]) => id !== sid && e.share === k && e.t0 === r.t0);
       if (join) { r.rt.cur.sid = join[0]; continue; }
       if (done.has(sid)) continue;
       const together = this.usersOf(sid).every(u => restarts.some(x => x.rt === u && x.t0 === r.t0));
-      if (together) { done.add(sid); const e = this.source(sid, now, r.clip); if (e) { e.src.start(r.t0); e.t0 = r.t0; } }
+      if (together) { done.add(sid); const e = this.source(sid, now, r.clip); if (e) { e.src.pausedAt = this.pausedOf(r.rt.cur); e.src.start(r.t0); e.t0 = r.t0; } }
       else this.launch(r.rt, r.clip, r.t0, now, sid);
     }
   }
@@ -419,19 +461,23 @@ export class Engine {
   }
   /** Démarre le clip d'un calque à t0 : une vidéo déjà lancée au même instant avec les mêmes réglages (scène qui remplit
    *  plusieurs zones) est rejointe au lieu d'être ouverte une fois de plus. `avoid` = source à quitter (relance d'un seul calque). */
-  launch(rt, clip, t0, now, avoid) {
+  launch(rt, clip, t0, now, avoid, later) {
     const k = this.shareKey(clip);
     let sid = rt.cur.clipId;
     if (k) {
       sid = null;
       for (const [id, e] of this.sources) if (id !== avoid && e.share === k && e.t0 === t0) { sid = id; break; }
+      // Pas encore ouverte (calques masqués ici) : même lecture que l'autre calque lancé au même instant, pour n'en ouvrir qu'une plus tard.
+      if (!sid) for (const x of Object.values(this.rt)) if (x !== rt && x.cur?.sid && x.cur.sid !== avoid && !this.sources.has(x.cur.sid) && x.cur.t0 === t0 && this.shareKey(this.show.clips[x.cur.clipId]) === k) { sid = x.cur.sid; break; }
       sid ||= 'v' + (++this.sidN) + ':' + rt.cur.clipId;
     }
     rt.cur.sid = sid;
+    // Calque inutile ici : rien à ouvrir (voir sourceOf s'il le redevient). Mais un clip relancé juste après son arrêt a encore sa source : elle repart.
+    if (later && !this.sources.has(sid)) return;
     const fresh = !this.sources.has(sid), e = this.source(sid, now, clip);
     if (!e) return;
     if (k) e.share = k;
-    if (fresh || !k || e.t0 !== t0) { e.src.start(t0); e.t0 = t0; }
+    if (fresh || !k || e.t0 !== t0) { e.src.pausedAt = this.pausedOf(rt.cur); e.src.start(t0); e.t0 = t0; }
   }
 
   /** Masque d'une forme libre : le polygone dessiné, blanc sur noir, dans une texture (ligne 0 = haut de la zone, retournée à l'envoi). */
@@ -480,14 +526,36 @@ export class Engine {
     const mask = this.maskTex(z), q = zoneQuad(z), shape = z.shape === 'libre' ? (mask ? 6 : 0) : (SHAPE_INDEX[z.shape] || 0);
     if (q) {                                            // coins libres : le contenu est déformé dans le quadrilatère
       const L = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
-      return { x: z.src.x / comp.w, y: z.src.y / comp.h, w: z.src.w / comp.w, h: z.src.h / comp.h, px: (L(q[0], q[1]) + L(q[3], q[2])) / 2, py: (L(q[0], q[3]) + L(q[1], q[2])) / 2, rot: 0, shape, mask, H: sliceMatrix({ dst: q }, comp.w, comp.h) };
+      return { x: z.src.x / comp.w, y: z.src.y / comp.h, w: z.src.w / comp.w, h: z.src.h / comp.h, px: (L(q[0], q[1]) + L(q[3], q[2])) / 2, py: (L(q[0], q[3]) + L(q[1], q[2])) / 2, rot: 0, shape, mask, H: sliceMatrix({ dst: q }, comp.w, comp.h), q: q.map(([x, y]) => [x / comp.w * this.cw, y / comp.h * this.ch]) };
     }
     return { x: z.src.x / comp.w, y: z.src.y / comp.h, w: z.src.w / comp.w, h: z.src.h / comp.h, px: z.src.w, py: z.src.h, rot: (+z.src.rot || 0) * Math.PI / 180, shape, mask };
   }
 
+  /** Rectangle [x, y, l, h] en pixels (origine en bas) qui contient ces zones ; null = toute la composition. */
+  boxOf(list) {
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const it of list) {
+      if (!it) continue;
+      const r = it.r; if (!r) return null;
+      const p = r.q || [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, b]) => {
+        const c = Math.cos(r.rot), s = Math.sin(r.rot), hx = a * r.w * this.cw / 2, hy = b * r.h * this.ch / 2;
+        return [(r.x + r.w / 2) * this.cw + c * hx - s * hy, (r.y + r.h / 2) * this.ch + s * hx + c * hy];
+      });
+      for (const [x, y] of p) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+    }
+    if (!(x1 >= x0 && y1 >= y0)) return null;
+    x0 = Math.max(0, Math.floor(x0) - 2); y0 = Math.max(0, Math.floor(y0) - 2); x1 = Math.min(this.cw, Math.ceil(x1) + 2); y1 = Math.min(this.ch, Math.ceil(y1) + 2);
+    return [x0, this.ch - y1, Math.max(0, x1 - x0), Math.max(0, y1 - y0)];
+  }
+
+  /** Dessin sans effet, transition, rotation ni forme : le petit programme suffit. */
+  simple(clip, fx, rect, tr) {
+    if (this.full || tr || +clip.rot || (rect && (rect.rot || rect.shape || rect.H))) return false;
+    return +fx.bri === 1 && +fx.con === 1 && +fx.sat === 1 && ['hue', 'inv', 'mirror', 'pix', 'rgb', 'tintAmt', 'strobe', 'pulse', 'zoom', 'audio'].every(k => !+fx[k]);
+  }
   drawSource(e, clip, alpha, fx, env, rect, tr) {
-    const gl = this.gl, src = e.src, p = this.use('src'), u = p.u;
-    gl.uniform1i(u.u_tr, tr ? tr.code : 0); gl.uniform1f(u.u_trT, tr ? tr.t : 0); gl.uniform1f(u.u_trIn, tr?.in ? 1 : 0);
+    const gl = this.gl, src = e.src, plain = this.simple(clip, fx, rect, tr), p = this.use(plain ? 'plain' : 'src'), u = p.u;
+    if (!plain) gl.uniform1i(u.u_tr, tr ? tr.code : 0); if (!plain) { gl.uniform1f(u.u_trT, tr ? tr.t : 0); gl.uniform1f(u.u_trIn, tr?.in ? 1 : 0); }
     const cl = Math.min(0.45, Math.max(0, +clip.cropL || 0)), cr = Math.min(0.45, Math.max(0, +clip.cropR || 0));
     const ct = Math.min(0.45, Math.max(0, +clip.cropT || 0)), cb = Math.min(0.45, Math.max(0, +clip.cropB || 0));
     const Ac = rect ? rect.px / rect.py : this.cw / this.ch, As = (src.w * (1 - cl - cr)) / (src.h * (1 - ct - cb)) || Ac;
@@ -498,16 +566,17 @@ export class Engine {
     const k = Math.max(0.01, +clip.scale || 1);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex); gl.uniform1i(u.u_tex, 0);
     if (rect) gl.uniform4f(u.u_rect, rect.x, 1 - rect.y - rect.h, rect.w, rect.h); else gl.uniform4f(u.u_rect, 0, 0, 1, 1);
+    gl.uniform4f(u.u_crop, cl, cb, 1 - cr, 1 - ct);
+    gl.uniform2f(u.u_size, sx * k, sy * k);
+    gl.uniform2f(u.u_off, (+clip.x || 0) * 0.5, -(+clip.y || 0) * 0.5);
+    gl.uniform1f(u.u_alpha, alpha);
+    if (plain) return this.quad();
     gl.uniform2f(u.u_res, this.cw, this.ch); gl.uniform1f(u.u_rrot, rect ? rect.rot : 0); gl.uniform1i(u.u_zshape, rect ? rect.shape : 0);
     const H = rect?.H; gl.uniform1i(u.u_zq, H ? 1 : 0);
     if (H) { gl.uniform3f(u.u_zh0, H[0], H[1], H[2]); gl.uniform3f(u.u_zh1, H[3], H[4], H[5]); gl.uniform3f(u.u_zh2, H[6], H[7], H[8]); }
     this.bindMask(u, rect?.mask);
-    gl.uniform4f(u.u_crop, cl, cb, 1 - cr, 1 - ct);
-    gl.uniform2f(u.u_size, sx * k, sy * k);
-    gl.uniform2f(u.u_off, (+clip.x || 0) * 0.5, -(+clip.y || 0) * 0.5);
     gl.uniform1f(u.u_rot, (+clip.rot || 0) * Math.PI / 180);
     gl.uniform1f(u.u_aspect, Ac);
-    gl.uniform1f(u.u_alpha, alpha);
     gl.uniform1f(u.u_beat, env.beat); gl.uniform1f(u.u_audio, env.audio);
     gl.uniform1f(u.u_bri, fx.bri); gl.uniform1f(u.u_con, fx.con); gl.uniform1f(u.u_sat, fx.sat); gl.uniform1f(u.u_hue, fx.hue);
     gl.uniform1f(u.u_inv, fx.inv); gl.uniform1f(u.u_pix, fx.pix); gl.uniform1f(u.u_rgb, fx.rgb);
@@ -533,7 +602,7 @@ export class Engine {
       // Réglage changé sur un seul des clips d'une vidéo partagée (vitesse, fichier, découpe) : ce calque reprend sa propre lecture.
       const e0 = this.sources.get(x.sid);
       if (x === this.rt[x.layer]?.cur && e0?.share && e0.share !== this.shareKey(clip) && this.usersOf(x.sid).length > 1) this.launch(this.rt[x.layer], clip, this.rt[x.layer].t0, now, x.sid);
-      const e = this.source(x.sid || x.clipId, now, clip);
+      const e = this.sourceOf(x, clip, now);
       const tw = rect ? Math.max(2, Math.round(rect.w * this.cw)) : this.cw, th = rect ? Math.max(2, Math.round(rect.h * this.ch)) : this.ch;
       if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; e.src.update(now, env, tw, th); }
       return e;
@@ -542,13 +611,14 @@ export class Engine {
     // Son d'une source partagée par plusieurs calques : le plus fort de leurs fondus (pas la somme : une seule lecture).
     const setGain = (e, g) => { if (e.gainStamp !== this.stamp) { e.gainStamp = this.stamp; e.src.gain = g; } else e.src.gain = Math.max(e.src.gain, g); };
 
+    gl.disable(gl.SCISSOR_TEST);                              // au cas où l'image précédente aurait été interrompue par une erreur
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo);
     gl.viewport(0, 0, this.cw, this.ch);
     gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT);
 
     for (const layer of this.layers()) {
-      if (this.hideLayers?.has(layer.id)) continue;                                          // calque masqué sur cette sortie : pas dessiné (son état de lecture continue)
       const rt = this.rt[layer.id];
+      if (rt && this.skipped(layer, rt)) { if (this.role === 'output' || this.only) { rt.started = true; rt.prev = null; } continue; }       // rien à montrer ici (son état de lecture continue)
       if (!rt || (!rt.cur && !rt.prev)) continue;                                            // calque vide : rien à dessiner (même avec « Fond noir »)
       const opaqueRect = layer.opaque && layer.zone ? this.zoneRect(layer, null) : null;   // la zone cache ce qui est derrière, tant qu'un clip y joue
       const curClip = rt.cur && show.clips[rt.cur.clipId], prevClip = rt.prev && show.clips[rt.prev.clipId];
@@ -570,6 +640,25 @@ export class Engine {
       if (cur) setGain(cur, rt.started && !mute ? t : 0);
       if (mute) continue;
 
+      // Calque d'une zone : effacé, dessiné et recopié seulement dans le rectangle de la zone. Avant, chaque petit écran coûtait trois
+      // fois toute la composition : avec dix zones sur un mur 4K, la carte graphique était à fond.
+      const box = this.boxOf([rt.cur && curClip ? { r: curRect } : null, rt.prev && prevClip ? { r: prevRect } : null, opaqueRect ? { r: opaqueRect } : null]);
+      if (box) { gl.enable(gl.SCISSOR_TEST); gl.scissor(...box); }
+      const blend = () => {
+        if (layer.blend === 'add') gl.blendFunc(gl.ONE, gl.ONE);
+        else if (layer.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
+        else if (layer.blend === 'multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
+        else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      };
+      // Un seul clip sur le calque (pas de fondu enchaîné ni de « Fond noir ») : dessiné directement dans la composition, sans image
+      // intermédiaire à effacer puis à recopier. Même résultat.
+      if (!this.full && !opaqueRect && !rt.prev && cur && cur.src.ready && t > 0) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo); gl.viewport(0, 0, this.cw, this.ch);
+        gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); blend();
+        this.drawSource(cur, curClip, t * Math.min(1, layer.opacity), layer.fx || NO_FX, env, curRect, null);
+        if (box) gl.disable(gl.SCISSOR_TEST);
+        continue;
+      }
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.layerT.fbo);
       gl.viewport(0, 0, this.cw, this.ch);
       gl.disable(gl.BLEND); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
@@ -590,26 +679,55 @@ export class Engine {
 
       gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo);
       gl.viewport(0, 0, this.cw, this.ch);
-      if (layer.blend === 'add') gl.blendFunc(gl.ONE, gl.ONE);
-      else if (layer.blend === 'screen') gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR);
-      else if (layer.blend === 'multiply') gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA);
-      else gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      blend();
       const b = this.use('blit');
       gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.layerT.tex); gl.uniform1i(b.u.u_tex, 0);
       gl.uniform1f(b.u.u_mul, 1); gl.uniform1f(b.u.u_alpha, Math.min(1, layer.opacity));
       this.quad();
+      if (box) gl.disable(gl.SCISSOR_TEST);
     }
     gl.disable(gl.BLEND);
 
     // Sources qui ne servent plus : son coupé tout de suite, puis libérées (vidéo arrêtée, caméra relâchée).
     for (const [id, e] of this.sources) {
       if (e.stamp !== this.stamp && e.src.v && !e.src.v.muted) e.src.v.muted = true;
+      // « Précédente » et non « en cours » : l'écran retour sert sa vidéo de repos après ce passage, dans presentRetour().
+      // 100 ms : l'onglet Outputs dessine plusieurs sorties de suite avec ce moteur, chacune sans ses calques masqués.
+      if (e.stamp < this.stamp - 1 && now - e.used > 100) e.src.rest?.();
       if (now - e.used > 1500) { e.src.dispose(); this.sources.delete(id); }
     }
 
-    const target = live.blackout ? 0 : (show.master?.opacity ?? 1);
+    this.drawMirror(pnow);
+
+    const target = isDark(live, this.outId) ? 0 : (show.master?.opacity ?? 1);
     this.master += (target - this.master) * Math.min(1, dt * 10);
     if (Math.abs(target - this.master) < 0.002) this.master = target;
+    // « Noir » seul, sans le curseur général (qui règle le mur) : c'est lui qui éteint aussi l'écran retour.
+    const lit = isDark(live, this.outId) ? 0 : 1;
+    this.light += (lit - this.light) * Math.min(1, dt * 10);
+    if (Math.abs(lit - this.light) < 0.002) this.light = lit;
+  }
+
+  /** Passe tout de suite à l'état allumé / éteint de cette sortie (onglet Outputs : un seul moteur pour toutes les vignettes, pas de fondu). */
+  snapLight() { const d = isDark(this.live, this.outId); this.light = d ? 0 : 1; this.master = d ? 0 : (this.show.master?.opacity ?? 1); }
+  /** Aperçu de la régie : image reçue de la fenêtre de sortie (mirror.js), dessinée à la place de notre propre composition. */
+  mirrorOn(pnow = performance.now()) { return !!this.mirror && pnow - this.mirror.at < MIRROR_FRESH; }
+  /** Sortie : la composition en petit dans le coin haut-gauche du canvas, pour en faire une copie (mirror.js). */
+  smallComp(w, h) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, this.canvas.height - h, w, h); gl.disable(gl.BLEND);
+    const b = this.use('blit'); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.compT.tex); gl.uniform1i(b.u.u_tex, 0); gl.uniform1f(b.u.u_mul, 1); gl.uniform1f(b.u.u_alpha, 1);
+    this.quad();
+  }
+  drawMirror(pnow) {
+    const m = this.mirror, gl = this.gl;
+    if (!this.mirrorOn(pnow) || this.ownView) return;
+    this.mirrorT ||= this.newTex();
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, this.mirrorT);
+    if (m.img) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, m.img); m.img.close(); m.img = null; }
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.compT.fbo); gl.viewport(0, 0, this.cw, this.ch); gl.disable(gl.BLEND);
+    const b = this.use('blit'); gl.uniform1i(b.u.u_tex, 0); gl.uniform1f(b.u.u_mul, 1); gl.uniform1f(b.u.u_alpha, 1);
+    this.quad();
   }
 
   /** Mire de réglage : grille + nom et cadre de chaque zone, dessinée à la place de la composition. */
@@ -724,11 +842,11 @@ export class Engine {
     for (const layer of this.layers()) {
       const rt = this.rt[layer.id], id = rt?.cur?.clipId, c = id && show.clips[id];
       if (!c?.retour) continue;
-      const t0 = +rt.t0 || 0;
-      if (isTimerClip(c)) { if (!timer || t0 >= timer.t0) timer = { id, t0, pausedAt: +(this.live.layers?.[layer.id]?.pausedAt) || 0 }; }
-      else if (!main || t0 >= main.t0) main = { id, t0, sid: rt.cur.sid };
+      const t0 = +rt.t0 || 0, at = +rt.at || t0, pausedAt = +(this.live.layers?.[layer.id]?.pausedAt) || 0;
+      if (isTimerClip(c)) { if (!timer || at >= timer.at) timer = { id, t0, at, pausedAt }; }
+      else if (!main || at >= main.at) main = { id, t0, at, pausedAt, sid: rt.cur.sid };
     }
-    return { main: main?.id || null, mainSid: main?.sid || null, timer: timer || null };
+    return { main: main?.id || null, mainSid: main?.sid || null, mainT0: main?.t0 || 0, mainPaused: main?.pausedAt || 0, timer: timer || null };
   }
   /** Affiche de repos d'un écran retour : un fichier de la médiathèque, joué par une source à part (il n'est pas dans la grille). */
   retourIdle(o, now) {
@@ -752,9 +870,12 @@ export class Engine {
     const gl = this.gl, { show, live } = this, now = Date.now();
     if (live.test) return this.present('comp', w, h, { fit: true });         // mire : comme les autres sorties
     const env = { beat: (now - (live.beat0 || 0)) / 60000 * (show.bpm || 120), audio: this.audio };
-    const ready = (id, clipObj, clip) => {
-      const e = clipObj ? clipObj.e : this.source(id, now, clip);
-      if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; e.src.update(now, env, w, h); }
+    const pick = this.retourPick(o);
+    // Un diaporama ou un effet se dessine dans son propre tampon : il faut rendre l'écran ensuite, sinon tout le retour reste noir.
+    const refresh = (e, tw, th) => { gl.disable(gl.SCISSOR_TEST); e.src.update(now, env, tw, th); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.enable(gl.SCISSOR_TEST); };
+    const ready = (x, clipObj, clip) => {
+      const e = clipObj ? clipObj.e : this.sourceOf(x, clip, now);
+      if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; if (!clipObj) e.src.pausedAt = pick.mainPaused; refresh(e, w, h); }
       return e?.src.ready && e.src.w ? e : null;
     };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -781,8 +902,7 @@ export class Engine {
       box(bx + Math.floor((bw - vw) / 2), by + Math.floor((bh - vh) / 2), Math.max(1, vw), Math.max(1, vh));
       this.drawSource(e, plain(c), 1, NO_FX, env, null);
     };
-    const pick = this.retourPick(o);
-    let main = pick.main && ready(pick.mainSid || pick.main, null, show.clips[pick.main]), mainClip = main && show.clips[pick.main];
+    let main = pick.main && ready({ sid: pick.mainSid, clipId: pick.main, t0: pick.mainT0 }, null, show.clips[pick.main]), mainClip = main && show.clips[pick.main];
     let fill = mainClip && (mainClip.fit === 'stretch' || mainClip.fit === 'cover') ? mainClip.fit : 'contain';
     if (!main) { const idle = this.retourIdle(o, now); if (idle && ready(null, idle)) { main = idle.e; mainClip = idle.clip; fill = o.idleFit || 'stretch'; } }   // affiche de repos : son propre remplissage
     if (main) fitIn(main, mainClip, 0, 0, w, h, fill);
@@ -796,13 +916,18 @@ export class Engine {
       if (e) {
         if (e.retourT0 !== pick.timer.t0) { e.retourT0 = pick.timer.t0; e.src.start(pick.timer.t0); }
         e.src.pausedAt = pick.timer.pausedAt;
-        e.stamp = this.stamp; e.src.update(now, env, bw, bh);
+        e.stamp = this.stamp; refresh(e, bw, bh);
         if (e.src.ready || e.src.w) {
           gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
           fitIn(e, copy, Math.round(p.x * w), h - Math.round(p.y * h) - bh, bw, bh);
           gl.disable(gl.BLEND);
         }
       }
+    }
+    if (this.light < 1) {                                                  // « Noir » : visuel et chrono s'éteignent ensemble (le chrono continue de compter)
+      box(0, 0, w, h);
+      gl.enable(gl.BLEND); gl.blendEquation(gl.FUNC_ADD); gl.blendColor(this.light, this.light, this.light, 1); gl.blendFunc(gl.ZERO, gl.CONSTANT_COLOR);
+      this.use('blit'); this.quad(); gl.disable(gl.BLEND);
     }
     gl.disable(gl.SCISSOR_TEST);
   }
