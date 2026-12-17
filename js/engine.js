@@ -379,7 +379,8 @@ export class Engine {
     const zr = this.zoneRect({ zone: o.zone }, null); if (!zr) return false;
     const rects = [rt.cur, rt.prev].filter(Boolean).map(x => ({ r: this.zoneRect(layer, this.show.clips[x.clipId]) })), a = rects.length && this.boxOf(rects), b = this.boxOf([{ r: zr }]);
     if (!rects.length || !a || !b) return false;                    // calque plein écran : utile
-    return a[0] >= b[0] + b[2] || b[0] >= a[0] + a[2] || a[1] >= b[1] + b[3] || b[1] >= a[1] + a[3];
+    const m = 4;                                                    // boxOf ajoute 2 px de chaque côté : deux zones bord à bord ne se recouvrent pas
+    return a[0] + m >= b[0] + b[2] || b[0] + m >= a[0] + a[2] || a[1] + m >= b[1] + b[3] || b[1] + m >= a[1] + a[3];
   }
   /** Source d'un clip de calque ; ouverte maintenant (calque de nouveau utile), elle démarre calée sur le lancement du clip. */
   sourceOf(x, clip, now) {

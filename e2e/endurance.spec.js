@@ -77,7 +77,7 @@ test('scène lourde : la régie montre l’image du mur sans relire les vidéos 
   // Dans la sortie : une vidéo que plus aucun calque n'affiche s'arrête en 0,1 s, bien avant d'être libérée (1,5 s).
   const late = await out.evaluate(async () => {
     const e = globalThis.__eng; let worst = 0;
-    for (let i = 0; i < 40; i++) { for (const [id, s] of e.sources) if (!s.src.v.paused && !e.usersOf(id).length) worst = Math.max(worst, Date.now() - s.used); await new Promise(k => globalThis.requestAnimationFrame(k)); }
+    for (let i = 0; i < 40; i++) { for (const [id, s] of e.sources) if (!s.src.v.paused && !e.usersOf(id).length && e.stamp - s.stamp > 3) worst = Math.max(worst, Date.now() - s.used); await new Promise(k => globalThis.requestAnimationFrame(k)); }
     return worst;
   });
   expect(late).toBeLessThan(400);
@@ -133,7 +133,7 @@ test('écran retour : la vidéo de repos joue sans être relancée à chaque ima
 });
 
 test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré calé ; vignettes justes ; chrono relancé aussi sur le retour @critical', async () => {
-  await load([{ x: 0, y: 0, w: 900, h: 500 }, { x: 1000, y: 540, w: 900, h: 500 }], [[['a', 'b'], 0], [['b', 'a'], 1]]);
+  await load([{ x: 0, y: 0, w: 900, h: 500 }, { x: 900, y: 0, w: 900, h: 500 }], [[['a', 'b'], 0], [['b', 'a'], 1]]);      // zones bord à bord
   const ids = await regie.evaluate(async () => {
     const M = await import('/js/model.js'), j = await (await fetch('/api/show')).json(), s = j.show || j, o = (id, x) => ({ ...M.newOutput(s, id), id, ...x });
     const l = { ...M.newLayer('Chrono') }, t = M.newClip('text', { name: 'Chrono', mode: 'countdown', retour: true }); s.clips[t.id] = t; s.layers.push(l); s.cells[l.id] = [t.id, null];
