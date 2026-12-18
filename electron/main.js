@@ -13,6 +13,7 @@ import { startServer } from '../serve.js';
 import { buildMenu } from './menu.js';
 import { setupUpdater } from './updater.js';
 import { bugReportUrl } from './bugreport.js';
+import { refitScheduler, sameRect } from './ecrans.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = app.getAppPath();
@@ -160,6 +161,10 @@ function openOutputWindow(url) {
   if (old && !old.isDestroyed()) { old.loadURL(url); old.show(); return; }   // déjà ouverte : rechargée sur place, au même endroit
   const disp = displayFor(outId), win = new BrowserWindow(outputOptions(disp));
   if (outFsMode() === 'borderless') { win.borderless = true; if (disp) setFs(win, true); }
+  // Mac : l'option « simpleFullscreen » à la création ne suffit pas sur un 2e écran (télé HAIER, 18/12 : sortie ouverte en
+  // fenêtre de 1728×1044, la taille de l'écran du Mac). On la place sur son écran puis on passe vraiment en plein écran.
+  // Déjà en plein écran mais sur le mauvais écran (macOS l'a parfois appliqué à l'écran du Mac) : on ressort, on déplace, on y retourne.
+  else if (disp && (!isFs(win) || !sameRect(win.getBounds(), disp.bounds))) { if (isFs(win)) setFs(win, false); win.setBounds(disp.bounds); setFs(win, true); }
   setupOutputWindow(win, outId);
   win.loadURL(url);
 }
@@ -189,6 +194,7 @@ function refitOutputs(displayId) {
     if (!disp || (screen.getDisplayMatching(w.getBounds()).id !== displayId && displayFor(outId)?.id !== displayId)) continue;   // sortie sur un autre écran : rien à faire
     const fs = isFs(w);
     if (!fs && displayId === regieDisplay().id) continue;                            // simple fenêtre sur l'écran de la régie : on n'y touche pas
+    if (fs && sameRect(w.getBounds(), disp.bounds)) continue;                        // déjà à la bonne taille : rien à refaire (sinon boucle, voir ecrans.js)
     if (fs) setFs(w, false);
     w.setBounds(disp.bounds);
     if (fs) setFs(w, true);
@@ -438,6 +444,11 @@ app.whenReady().then(async () => {
   } });
   refreshMenu();
   for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => { refreshMenu(); regieWin?.webContents.send('regie:displays-changed'); });
-  screen.on('display-metrics-changed', (_e, d) => setTimeout(() => refitOutputs(d.id), 400));
+  const refitLater = refitScheduler(refitOutputs);                                // seulement taille / mise à l'échelle, une fois par écran (ecrans.js)
+  screen.on('display-metrics-changed', (_e, d, changed) => refitLater(d.id, changed));
+  // Télé ou LED rebranchée : chaque sortie qui lui revient (automatique ou écran choisi) y retourne en plein écran. Avant, des évènements
+  // « zone utile » le faisaient par hasard ; ils sont désormais ignorés (boucle du 18/12).
+  const backLater = refitScheduler(id => { for (const [outId, w] of outputs) if (w && !w.isDestroyed() && displayFor(outId)?.id === id && !(isFs(w) && sameRect(w.getBounds(), screen.getAllDisplays().find(d => d.id === id)?.bounds))) moveOutput(outId); }, 1000);
+  screen.on('display-added', (_e, d) => backLater(d.id, ['bounds']));
   setTimeout(() => updater.check(false), 4000);
 }).catch(e => { log.error('Démarrage impossible : ' + (e.stack || e)); dialog.showErrorBox('Régie LED', 'Démarrage impossible : ' + e.message); app.quit(); });

@@ -11,7 +11,11 @@
 
 import { memLimit } from './health.js';
 
-export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.75;
+export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.75, DECODE_APPLE_MAX = 3e9;
+/** Capacité de départ du décodage par la carte graphique. Seules les puces dont la capacité a été mesurée ont plus que la valeur
+ *  prudente : Apple M… Max / Ultra (deux moteurs vidéo ; banc d'essai : six 4K à 60 i/s sans perte, soit 3 milliards de pixels/s).
+ *  Sans cela, quatre vidéos HD occupaient déjà 30 % de la jauge sur un M3 Max qui ne faisait presque rien. */
+export const decodeHw = m => (/Apple M\d+ (Max|Ultra)/.test(m?.chip || '') ? DECODE_APPLE_MAX : DECODE_HW);
 const WINDOW = 10, WARMUP = 4, SKIP = 5;       // SKIP : secondes ignorées à l'ouverture d'une sortie (toujours hachées)
 const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
@@ -23,7 +27,7 @@ export function loadsOf(s, st = {}) {
   const m = s.machine || {}, outs = s.outs.filter(o => !o.hidden), vids = outs.flatMap(o => o.vids || []);
   const budget = o => 1000 / Math.min(60, Math.max(24, o.ref || 60));
   const px = vids.reduce((a, v) => a + v.w * v.h * (v.fps || 0), 0);
-  const cpuDec = m.hwDecode === false, cap = st.limit || Math.max(cpuDec ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : DECODE_HW, (st.best || 0) / 0.6);
+  const cpuDec = m.hwDecode === false, cap = st.limit || Math.max(cpuDec ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : decodeHw(m), (st.best || 0) / 0.6);
   return {
     gpu: outs.reduce((a, o) => a + (o.gpuMs || 0) / budget(o), 0) * 0.9,             // × 0,9 : une carte peu chargée ralentit d'elle-même et paraît plus occupée
     work: Math.max(0, ...outs.map(o => (o.workMs || 0) / budget(o))),
@@ -70,9 +74,24 @@ export function marginStep(st, s, now = Date.now()) {
   const key = seen > topLoad && drop > Math.max(late, slow) ? 'lost' : seen > topLoad && topLoad < 0.55 ? 'other' : top;
   const alert = level !== 'ok' && st.since === 3 && now - st.alertAt > 120000;      // dure depuis 3 s ; au plus un message toutes les 2 min
   if (alert) st.alertAt = now;
-  return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), note: s.machine?.onBattery ? 'Ordinateur sur batterie : il se bride pour économiser, branche le chargeur.' : '', alert };
+  return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), main: seen > topLoad || topLoad < 0.1 ? '' : mainOf(top, s, outs), note: s.machine?.onBattery ? 'Ordinateur sur batterie : il se bride pour économiser, branche le chargeur.' : '', alert };
 }
 
+/** Point le plus chargé, en quelques mots, même quand tout va bien : sans lui, « 70 % » avec presque rien à l'écran paraissait faux. */
+function mainOf(key, s, outs) {
+  const m = s.machine || {}, n = outs.flatMap(o => o.vids || []).length, bat = m.onBattery ? ', compté plus juste sur batterie' : '';
+  switch (key) {
+    case 'decode': return `lecture de ${n > 1 ? `${n} vidéos` : 'la vidéo'}${m.hwDecode === false ? ' par le processeur' : ''}`;
+    case 'gpu': return 'dessin des images par la carte graphique' + bat;
+    case 'work': return 'préparation de chaque image' + bat;
+    case 'cpu': { const others = (m.sysCpu || 0) > (m.cpu || 0) + 10;
+      return `processeur de l'ordinateur à ${Math.min(100, Math.max(m.cpu || 0, m.sysCpu || 0))} %${others ? ` (la régie : ${m.cpu || 0} %, le reste : autres logiciels)` : ''}${bat}`; }
+    case 'heat': return 'chaleur de l\'ordinateur';
+    case 'mem': return 'mémoire utilisée par la régie';
+    case 'disk': return 'avance de lecture des vidéos (disque)';
+    default: return '';
+  }
+}
 const list = a => (a.length > 1 ? a.slice(0, -1).join(', ') + ' et ' + a.at(-1) : a[0] || '');
 /** Cause et conseil, en clair. */
 function explain(key, s, outs) {

@@ -38,3 +38,16 @@ Windows de GitHub, sans carte graphique (2026-12-17, deux machines, deux ordres)
 
 Mesures faites avant le dessin direct des clips simples : avec 2 sorties ou plus, les deux versions calaient. Depuis, sur la même sorte de machine,
 quatre petites fenêtres de sortie avec deux vidéos et un compte à rebours plein écran : 63 images/s chacune (avant : plus aucune réponse). Ces chiffres ne disent rien d'un PC avec une vraie puce graphique.
+
+## Avec un vrai écran externe (télé, processeur LED)
+
+Quand un 2e écran est branché, après `npm run package:dir -- --mac --arm64` :
+
+- `node scripts/essai-tele.mjs` : la sortie s'ouvre en plein écran sur l'écran externe, 6 bascules, changement d'écran, temps de réponse.
+- `node scripts/essai-tele-sorties.mjs` : principale, zone, autre salle et retour, chacune envoyée sur l'écran externe et basculée ; deux sorties
+  en même temps sur l'écran externe ; dix changements de taille d'affilée. Compte les plein écran refaits (boucle du 18/12) : tout doit être ✓.
+- `TELE=1 node scripts/banc-sorties.mjs` : le banc lourd, avec la principale en plein écran sur l'écran externe.
+
+Repère du 2026-12-18 (M3 Max, télé HAIER 1920×1080 à 60 Hz, sur batterie, une ancienne régie figée en arrière-plan) : aucune boucle, régie qui
+répond en 0 à 5 ms ; principale sur la télé à 60 images/s (pire 18 ms = une image à 60 Hz), vidéos 4K60 à 54–58/s ; avec 4 sorties et 9 vidéos 4K
+différentes, la marge tombe à 0–26 % et « Autre salle » perd des images : au-delà de ce que la puce décode sur batterie, comme prévu.

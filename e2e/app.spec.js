@@ -70,6 +70,43 @@ test('ouvrir la sortie : une 2e fenêtre affiche output.html @critical', async (
   expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
 });
 
+test('plein écran de la sortie : un écran qui annonce des changements ne fait pas boucler la régie @critical', async () => {
+  // 18/12, Mac + télé HAIER : chaque plein écran changeait la zone utile de l'écran, macOS l'annonçait, la régie recalait la
+  // sortie en refaisant le plein écran… des milliers de fois par seconde, régie figée. On rejoue ce comportement d'écran ici.
+  await expect(regie.locator('#open-out')).toBeVisible({ timeout: 20_000 });
+  const [out] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.locator('#open-out').click()]);
+  await out.waitForLoadState('domcontentloaded');
+  await app.evaluate(({ BrowserWindow, screen }) => {
+    const w = BrowserWindow.getAllWindows().find(x => /output\.html/.test(x.webContents.getURL()));
+    const d = screen.getDisplayMatching(w.getBounds());
+    globalThis.__fsCalls = 0;
+    for (const k of ['setSimpleFullScreen', 'setFullScreen']) {
+      const orig = w[k].bind(w);
+      w[k] = on => { globalThis.__fsCalls++; orig(on); for (let i = 0; i < 2; i++) setTimeout(() => screen.emit('display-metrics-changed', {}, d, ['workArea']), 5); };
+    }
+    if (process.platform === 'darwin') w.setSimpleFullScreen(true); else w.setFullScreen(true);
+    globalThis.__fsCalls = 0;
+    screen.emit('display-metrics-changed', {}, d, ['bounds', 'workArea']);    // la télé change vraiment de taille
+  });
+  await regie.waitForTimeout(4000);
+  const t0 = Date.now(), calls = await app.evaluate(() => globalThis.__fsCalls);
+  expect(Date.now() - t0, 'la régie répond tout de suite').toBeLessThan(1000);
+  expect(calls, 'plein écran refait au plus une fois (sortie puis retour)').toBeLessThanOrEqual(2);
+  // Et un vrai changement de taille recale toujours : sortie rétrécie, l'écran annonce « bounds » → elle reprend tout l'écran.
+  await app.evaluate(({ BrowserWindow, screen }) => {
+    const w = BrowserWindow.getAllWindows().find(x => /output\.html/.test(x.webContents.getURL())), d = screen.getDisplayMatching(w.getBounds());
+    w.setBounds({ x: d.bounds.x, y: d.bounds.y, width: 800, height: 600 });
+    screen.emit('display-metrics-changed', {}, d, ['bounds']);
+  });
+  await regie.waitForTimeout(2500);
+  const fits = await app.evaluate(({ BrowserWindow, screen }) => {
+    const w = BrowserWindow.getAllWindows().find(x => /output\.html/.test(x.webContents.getURL())), b = w.getBounds(), d = screen.getDisplayMatching(b).bounds;
+    return b.width === d.width && b.height === d.height;
+  });
+  expect(fits, 'la sortie couvre de nouveau tout son écran').toBe(true);
+  expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
+});
+
 test('le serveur local ne sert que l’application (pas les fichiers du disque) @critical', async () => {
   const codes = await regie.evaluate(async () => Promise.all(['/', '/api/show', '/package.json', '/electron/main.js', '/data/show.json']
     .map(p => fetch(p).then(r => r.status))));

@@ -2817,7 +2817,7 @@ function marginHtml() {
   if (margin.pct == null) return '<div class="hp-marge off"><div class="hp-row"><b>Marge avant saccades</b><span>mesure en cours…</span></div></div>';
   return `<div class="hp-marge ${margin.level}${margin.label === 'moyenne' ? ' mid' : ''}"><div class="hp-row"><b>Marge avant saccades</b><span><b>${esc(margin.label)}</b> · ${margin.pct} %</span></div>
     <div class="hp-bar" title="Estimation : pleine = beaucoup de réserve, vide = le mur va saccader"><i style="width:${Math.max(2, margin.pct)}%"></i></div>
-    ${margin.cause ? `<p><b>Ce qui pèse le plus :</b> ${esc(margin.cause)}.</p><p><b>À faire :</b> ${esc(margin.advice)}.</p>` : '<p>L\'ordinateur a de la réserve.</p>'}${margin.note ? `<p class="hp-why">${esc(margin.note)}</p>` : ''}</div>`;
+    ${margin.cause ? `<p><b>Ce qui pèse le plus :</b> ${esc(margin.cause)}.</p><p><b>À faire :</b> ${esc(margin.advice)}.</p>` : `<p>L'ordinateur a de la réserve.${margin.main ? ` Point le plus chargé : ${esc(margin.main)}.` : ''}</p>`}${margin.note ? `<p class="hp-why">${esc(margin.note)}</p>` : ''}</div>`;
 }
 /* ---------- indicateur Santé : prévenir avant que la sortie ne saccade ----------
  * Chaque fenêtre de sortie mesure sa fluidité (images en retard, images de vidéo perdues, vidéos lourdes, mémoire) ;
@@ -2843,7 +2843,7 @@ function healthStep(o) {
 async function healthMachine() {
   if (!window.regieDesktop?.metrics || Date.now() - machineAt < 2000) return;
   machineAt = Date.now();
-  try { machine = await window.regieDesktop.metrics(); } catch { machine = null; }
+  try { machine = await window.regieDesktop.metrics(); if (machine) machine.chip = webglRenderer(); } catch { machine = null; }
 }
 const healthMachineLevel = () => machineHealth(machine);
 /* Aperçus allégés : quand la régie n'arrive plus à suivre l'écran (moins de 45 images/s pendant 3 s — HP à puce Intel seule :
