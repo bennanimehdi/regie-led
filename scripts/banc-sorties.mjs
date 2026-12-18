@@ -1,7 +1,7 @@
 /* global process, console, setTimeout, fetch, localStorage, document, requestAnimationFrame, OffscreenCanvas, performance */
 /* Banc d'essai à plusieurs sorties (voir docs/banc-essai.md) : principale, une zone seule, autre salle (calques masqués) et écran
  * retour, ouvertes ensemble. Pour chacune : la bonne image, la fluidité, le son ; puis fermetures, rechargement et gel.
- * Application empaquetée, dossiers temporaires.   node scripts/banc-sorties.mjs */
+ * Application empaquetée, dossiers temporaires.   node scripts/banc-sorties.mjs   (TELE=1 : la principale reste en plein écran sur l'écran externe) */
 import { createRequire } from 'node:module'; import fs from 'node:fs'; import path from 'node:path'; import { S, V, videos } from './banc-videos.mjs';
 const repo = path.resolve(import.meta.dirname, '..'), { _electron } = createRequire(import.meta.url)('@playwright/test'), list = videos();
 const root = fs.mkdtempSync(path.join(S, 'sorties-')), media = path.join(root, 'Régie LED', 'media'); fs.mkdirSync(media, { recursive: true });
@@ -28,7 +28,7 @@ try {
   const open = async id => {
     const [w] = await Promise.all([app.waitForEvent('window', { timeout: 15000 }), r.evaluate(id => { globalThis.open('output.html' + (id === 'main' ? '' : '?out=' + id)); }, id)]);
     W[id] = w; w.on('pageerror', e => errs.push(id + ' : ' + e.message)); await w.waitForFunction(() => globalThis.__eng?.show);
-    await app.evaluate(({ BrowserWindow }, [i, q]) => { const w = BrowserWindow.getAllWindows().find(x => { const u = x.webContents.getURL(); return u.includes('output.html') && (q === 'main' ? !u.includes('out=') : u.includes('out=' + q)); }); w.setBounds({ x: 20 + (i % 2) * 620, y: 60 + (i >> 1) * 380, width: 600, height: 360 }); }, [ids.indexOf(id), id]);
+    if (!(process.env.TELE && id === 'main')) await app.evaluate(({ BrowserWindow }, [i, q]) => { const w = BrowserWindow.getAllWindows().find(x => { const u = x.webContents.getURL(); return u.includes('output.html') && (q === 'main' ? !u.includes('out=') : u.includes('out=' + q)); }); w.setBounds({ x: 20 + (i % 2) * 620, y: 60 + (i >> 1) * 380, width: 600, height: 360 }); }, [ids.indexOf(id), id]);
     await w.evaluate(() => { globalThis.__g = []; let l = 0; const f = t => { if (l) globalThis.__g.push(t - l); l = t; requestAnimationFrame(f); }; requestAnimationFrame(f); });
   };
   /** Couleur à l'écran d'une sortie, aux fractions (x, y) de son image utile (bandes noires exclues). */

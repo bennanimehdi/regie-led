@@ -66,3 +66,23 @@ test('limite de décodage : jamais sous ce qui a déjà été lu sans perte, ni 
   const st = newMargin(); run([out({ vids: k4(6) })], pc(), 20, st); run([out({ dropped: 30, vids: k4(4) })], pc(), 20, st, 2e6); assert.equal(st.limit, 0);
   const d = newMargin(); run([out({ dropped: 30, vids: k4(4).map(v => ({ ...v, ahead: 0.1 })) })], pc(), 20, d); assert.equal(d.limit, 0);
 });
+// 18/12, M3 Max + télé HAIER : 4 vidéos HD, régie à 6 %, et la jauge disait 70 % « bonne », sans dire pourquoi.
+const hd4 = [vid(), vid({ id: 'b' }), vid({ id: 'c' }), vid({ id: 'd', fps: 25 })];
+const m3 = (o = {}) => pc({ cpu: 6, sysCpu: 6, cores: 14, chip: 'ANGLE (Apple, ANGLE Metal Renderer: Apple M3 Max, Version 26.5)', ...o });
+test('M3 Max avec quatre vidéos HD : presque toute la réserve', () => {
+  const r = run([out({ gpuMs: 1.4, workMs: 0.4, vids: hd4 })], m3());
+  assert.equal(r.label, 'bonne'); assert.ok(r.pct >= 85, `marge ${r.pct} %`);
+});
+test('même charge sur une puce inconnue : la capacité reste prudente', () => {
+  const a = run([out({ vids: hd4 })], m3()), b = run([out({ vids: hd4 })], m3({ chip: 'ANGLE (Intel, Intel(R) UHD Graphics)' }));
+  assert.ok(b.pct < a.pct, `${b.pct} < ${a.pct}`); assert.match(b.main, /lecture de 4 vidéos/);
+});
+test('marge bonne : le point le plus chargé est nommé, autres logiciels compris', () => {
+  const r = run([out({ gpuMs: 1.4, vids: hd4 })], m3({ sysCpu: 24, onBattery: true }));
+  assert.equal(r.label, 'bonne'); assert.equal(r.cause, '');
+  assert.match(r.main, /processeur de l'ordinateur à 24 % \(la régie : 6 %, le reste : autres logiciels\), compté plus juste sur batterie/);
+});
+test('rien de chargé : aucun « point le plus chargé » inventé', () => {
+  const r = run([out({ gpuMs: 0, workMs: 0, vids: [] })], pc({ cpu: 0, sysCpu: 0, mem: 0 }));
+  assert.equal(r.pct, 100); assert.equal(r.main, '');
+});

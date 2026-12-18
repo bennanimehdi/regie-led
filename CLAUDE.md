@@ -191,3 +191,15 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   aussi). J'ai d'abord accusé la lenteur de la machine, puis le chrono : faux deux fois. La cause : tout clip passait par le gros programme d'effets et par une
   image intermédiaire. Désormais `simple()` (petit programme) et dessin direct s'il est seul sur son calque. Règle : essayer une cause à la fois (avec / sans)
   avant de conclure ; tout nouvel effet de calque s'ajoute à `simple()`, sinon il est ignoré (essai « clip simple dessiné directement »).
+- **2026-12-18 — Régie figée en branchant une télé (Mac).** `display-metrics-changed` relançait le plein écran de la sortie, qui change lui-même
+  la zone utile de l'écran (barre des menus) : chaque recalage en déclenchait deux autres, 4 400 lignes « recalée » en 2 min, régie à 92 %.
+  Règle : un réglage d'écran ne réagit qu'aux métriques qui le concernent (`bounds`, `scaleFactor`), avec une seule minuterie par écran, et
+  ne refait rien si c'est déjà bon. Toute action déclenchée par un évènement du système doit vérifier qu'elle ne redéclenche pas cet évènement.
+- **2026-12-18 — Essais sur un vrai 2e écran.** Avec la télé : macOS n'envoie que `workArea` quand la sortie passe en plein écran, et
+  `simpleFullscreen` à la création ne marche pas sur un 2e écran (sortie ouverte en fenêtre 1728×1044). Règle : quand un écran externe est
+  branché, lancer `node scripts/essai-tele.mjs` (Playwright : ouverture, 6 bascules plein écran, changement d'écran, temps de réponse, évènements).
+  La jauge de marge supposait 800 Mpx/s même sur un M3 Max et ne disait pas ce qui pesait : `decodeHw` (puces mesurées seulement) et
+  « Point le plus chargé » ; une marge basse avec peu de contenu vient souvent du processeur de TOUT l'ordinateur (autres logiciels) et de la batterie.
+- **2026-12-18 — Filtrer un évènement retire aussi ce qu'il faisait par hasard.** La relecture de la bêta 25 a vu qu'ignorer `workArea` supprimait
+  le retour de la sortie sur une télé rebranchée (il passait par ces évènements). Règle : quand on filtre un évènement, lister ce qu'il déclenchait
+  et le rebrancher explicitement (`display-added`), avec un essai qui prouve le cas (pas seulement l'absence de boucle).
