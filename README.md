@@ -549,7 +549,8 @@ coince. Pour trouver la bonne combinaison sur un PC donné, sans recompiler :
   n'a que des puces Intel, processeur s'il a une carte NVIDIA ou AMD. Les cartes sont mémorisées dans `gpuVendors`
   (`reglages-bureau.json`, lues dans Windows au premier lancement puis à chaque démarrage). Le menu
   **Affichage → Décoder les vidéos avec la carte graphique** force l'un ou l'autre (redémarre la régie, réglage `hwDecode`).
-  Le Mac garde le décodage par la carte graphique. La Santé conseille ce menu quand la sortie perd des images en décodage
+  Un ancien choix contraire à l'automatique est oublié une seule fois (`electron/decodage.js`, réglage `hwDecodeRevu`) ; refait ensuite, il est gardé.
+  Le Mac garde le décodage par la carte graphique. Sur un PC à puce Intel seule, la Santé conseille ce menu quand la sortie perd des images en décodage
   processeur, et signale une batterie sous 20 % sans chargeur ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
 
 - **Affichage → Mode d'affichage** (redémarre la régie) : Normal ; A = sans composition directe (`--disable-direct-composition`) ;

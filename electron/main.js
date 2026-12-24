@@ -14,6 +14,7 @@ import { buildMenu } from './menu.js';
 import { setupUpdater } from './updater.js';
 import { bugReportUrl } from './bugreport.js';
 import { refitScheduler, sameRect } from './ecrans.js';
+import { autoHwDecode, forgetOldChoice } from './decodage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = app.getAppPath();
@@ -83,7 +84,6 @@ for (const [k, v] of GFX_MODES[gfxMode].sw) v == null ? app.commandLine.appendSw
 // et images perdues. Donc, tant que l'utilisateur n'a rien choisi : carte graphique si l'ordinateur n'a QUE des puces Intel,
 // processeur s'il a une carte NVIDIA ou AMD (cas du Lenovo LOQ). Les cartes vues sont mémorisées à chaque lancement
 // (settings.gpuVendors) ; au tout premier lancement on les lit dans Windows avant de démarrer.
-const GPU_INTEL = 0x8086, GPU_NVIDIA = 0x10de, GPU_AMD = 0x1002;
 function winGpuVendors() {
   try {
     const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '(Get-CimInstance Win32_VideoController).PNPDeviceID'], { timeout: 5000, encoding: 'utf8', windowsHide: true });
@@ -93,15 +93,11 @@ function winGpuVendors() {
 if (process.platform === 'win32' && typeof settings.hwDecode !== 'boolean' && !Array.isArray(settings.gpuVendors)) {
   const v = winGpuVendors(); if (v?.length) { settings.gpuVendors = v; saveSettings(); }
 }
-const hwDecodeAuto = () => {
-  const v = (settings.gpuVendors || []).filter(x => x === GPU_INTEL || x === GPU_NVIDIA || x === GPU_AMD);
-  return v.length > 0 && v.every(x => x === GPU_INTEL);
-};
-// HP, 18/12 : « processeur », essayé une fois le 21/11, était resté un mois et saturait le PC dès six vidéos. Ce choix est oublié une
-// seule fois sur un PC à puce Intel seule ; s'il est refait ensuite dans le menu, il est gardé.
-if (process.platform === 'win32' && settings.hwDecode === false && !settings.hwDecodeRevu) {
-  const v = settings.gpuVendors?.length ? settings.gpuVendors : winGpuVendors();
-  if (v?.length) { settings.gpuVendors = v; settings.hwDecodeRevu = true; if (hwDecodeAuto()) { delete settings.hwDecode; log.info('Décodage vidéo : ancien choix « processeur » oublié, retour à l\'automatique (puce Intel seule)'); } saveSettings(); }
+const hwDecodeAuto = () => autoHwDecode(settings.gpuVendors);
+if (process.platform === 'win32' && typeof settings.hwDecode === 'boolean' && !settings.hwDecodeRevu) {
+  const old = forgetOldChoice(settings, settings.gpuVendors?.length ? settings.gpuVendors : winGpuVendors());
+  if (settings.hwDecodeRevu) saveSettings();
+  if (old !== null) log.info(`Décodage vidéo : ancien choix « ${old ? 'carte graphique' : 'processeur'} » oublié, retour à l'automatique (${hwDecodeAuto() ? 'carte graphique' : 'processeur'})`);
 }
 const hwDecode = () => (process.platform === 'win32' ? (typeof settings.hwDecode === 'boolean' ? settings.hwDecode : hwDecodeAuto()) : true);
 const hwDecodeNow = hwDecode();                              // ce qui s'applique pour ce lancement
@@ -248,7 +244,7 @@ ipcMain.handle('regie:metrics', () => {
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
     gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, memTotal: Math.round(os.totalmem() / 1048576), sysCpu: systemCpu(),
-    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow,
+    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow, hwDecodeBest: process.platform !== 'win32' || hwDecodeAuto(),
     // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
     outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };
 });

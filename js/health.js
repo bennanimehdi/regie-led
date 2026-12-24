@@ -25,7 +25,7 @@ export function dropLevel(h) {
 }
 
 /** Une seconde de mesure d'une sortie → { lvl, why, ref }. st = newHealth() de cette sortie ; hz = fréquence de l'écran (0 = inconnue). */
-export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
+export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDecodeBest = false }) {
   // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement (ref sert aussi à la marge).
   const slow = h.allege ? Math.min(60, slowRate(hz)) : 0;
   if (h.hidden) { st.last = []; st.n = 0; return { lvl: 'warn', why: ['fenêtre cachée ou réduite : l\'ordinateur la ralentit'], ref: 60 }; }
@@ -48,7 +48,8 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
   let lvl = now === 'bad' && st.last.filter(x => x === 'bad').length < 2 ? 'warn' : now;
   if (lvl !== 'ok') {
     if (!h.videos && dl === 'ok' && !h.stuck?.length) why.push('aucune vidéo ne joue : le décodage des vidéos n\'y est pour rien');
-    else if (hwDecode === false && (dl !== 'ok' || fps < ref * 0.85)) why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
+    // Conseillé seulement sur un PC à puce Intel seule : avec une NVIDIA (Lenovo, 24/12), ce menu fige toutes les vidéos.
+    else if (hwDecode === false && hwDecodeBest && (dl !== 'ok' || fps < ref * 0.85)) why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
     if (h.heavy?.length) why.push('vidéo plus grande que du 1080p : ' + h.heavy.join(', '));
   }
   if (hz >= 20 && hz < 50) { if (lvl === 'ok') lvl = 'warn'; why.push(`écran de sortie réglé à ${Math.round(hz)} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`); }

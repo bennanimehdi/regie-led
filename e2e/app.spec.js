@@ -27,6 +27,9 @@ test.beforeEach(async () => {
   regie = await app.firstWindow();
   regie.on('pageerror', e => pageErrors.push(e.message));
   await regie.waitForLoadState('domcontentloaded');
+  // Démarrage vraiment fini : sa dernière étape (setPrep) écrit le mode Préparation. Un essai qui le changeait avant était annulé, et la
+  // sortie restait noire (Lenovo, 24/12 : « ⚑ Problème » filmait du noir dans la suite complète, jamais seul).
+  await regie.waitForFunction(() => globalThis.localStorage.getItem('regieLed.prep') !== null, null, { timeout: 30_000 });
 });
 
 test.afterEach(async () => {

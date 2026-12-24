@@ -2839,7 +2839,7 @@ function healthStep(o) {
   // Plus de nouvelles sans avoir été fermée : c'est un gel, pas une fermeture. L'état est gardé, pour ne pas repartir en « ouverture ».
   if (!outIsOpen(o.id)) return (healthNow[o.id] = { lvl: 'bad', ref: 60, why: ['la fenêtre de sortie ne répond plus : image figée'], inf: { ...inf, fps: 0 }, h: { late: 9, videos: 0, vids: [] } });
   const h = inf.health || {}, st = (healthSt[o.id] ||= newHealth());
-  return (healthNow[o.id] = { ...outHealth(st, { fps: inf.fps, h, hz: machine?.outHz?.[o.id] || 0, hwDecode: machine?.hwDecode }), inf, h });
+  return (healthNow[o.id] = { ...outHealth(st, { fps: inf.fps, h, hz: machine?.outHz?.[o.id] || 0, hwDecode: machine?.hwDecode, hwDecodeBest: machine?.hwDecodeBest }), inf, h });
 }
 async function healthMachine() {
   if (!window.regieDesktop?.metrics || Date.now() - machineAt < 2000) return;

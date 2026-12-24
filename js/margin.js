@@ -100,7 +100,7 @@ function explain(key, s, outs) {
   const lighter = big && Math.min(big.w, big.h) > 1200 ? `allège « ${big.name} » (⚡ Alléger, sortie fermée)` : n > 1 ? 'arrête une vidéo, ou mets la même vidéo dans plusieurs zones (elle n\'est lue qu\'une fois)' : 'essaie une version plus légère de la vidéo';
   switch (key) {
     case 'decode': return { cause: `${nVids}${big ? `, la plus lourde : « ${big.name} » (${big.w}×${big.h})` : ''}${m.hwDecode === false ? ', décodées par le processeur' : ''}`,
-      advice: lighter + (m.hwDecode === false ? ' ; ou menu Affichage → « Décoder les vidéos avec la carte graphique »' : '') };
+      advice: lighter + (m.hwDecode === false && m.hwDecodeBest ? ' ; ou menu Affichage → « Décoder les vidéos avec la carte graphique »' : '') };
     case 'gpu': return { cause: 'la carte graphique est très occupée', advice: `retire un effet ou un calque${outs.length > 1 ? ', ou ferme une sortie secondaire' : ''}` };
     case 'work': return { cause: 'la préparation de chaque image prend presque tout le temps disponible', advice: 'retire des calques, ou arrête une vidéo' };
     case 'cpu': { const others = (m.sysCpu || 0) > (m.cpu || 0) * 2 + 10;      // « surtout » : ils prennent plus que la régie (HP, 18/12 : régie 65 %, reste 35 %, et le message accusait le reste)

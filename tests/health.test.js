@@ -62,7 +62,8 @@ test('vraies pannes : sortie lente, écran à 30 Hz, fenêtre cachée, décodage
   assert.equal(run({ fps: 30 }).lvl, 'bad'); assert.equal(run({ fps: 48 }).lvl, 'warn');
   const r = run({ fps: 30, hz: 30 }); assert.equal(r.lvl, 'warn'); assert.match(r.why.join(), /30 Hz/);
   assert.match(run({ h: h({ hidden: true }) }).why[0], /cachée/);
-  assert.match(run({ hwDecode: false, h: h({ lost: 12 }) }).why.join(), /carte graphique/);
+  assert.match(run({ hwDecode: false, hwDecodeBest: true, h: h({ lost: 12 }) }).why.join(), /carte graphique/);
+  assert.doesNotMatch(run({ hwDecode: false, hwDecodeBest: false, h: h({ lost: 12 }) }).why.join(), /carte graphique/);      // NVIDIA : ce menu fige les vidéos
   assert.doesNotMatch(run({ fps: 30, h: h({ videos: 0, vids: [] }) }).why.join(), /Windows|logiciel/);
 });
 test('vidéo bloquée : signalée, même si la sortie tourne à 60 images/s', () => {

@@ -228,3 +228,9 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-24 — Changer un rythme = revoir tout ce qui le juge.** La relecture a trouvé quatre fausses mesures après le passage à 30 : ouverture d'une 2e
   sortie (« Marge épuisée »), retour à 60, saccades non comptées, fréquence inconnue. Règle : pour un nouveau rythme, essayer aussi les changements
   (ouverture, passage, retour) dans la Santé **et** la marge, pas seulement le régime établi.
+- **2026-12-24 — Lenovo (RTX 4050) : l'app installée était en « carte graphique », choisi à la main.** Ce mode fige toutes les vidéos (0,1 à 9 i/s, arrêts de
+  30 s) ; par le processeur, aucun arrêt. Nos propres messages Santé et Marge conseillaient ce menu à tous les PC. Règles : un conseil affiché dépend
+  du matériel (`hwDecodeBest`) ; un ancien choix contraire à l'automatique est oublié une fois (`electron/decodage.js`) ; lire le réglage de l'app INSTALLÉE,
+  un essai avec un profil neuf ne le voit pas.
+- **2026-12-24 — Essai qui agit avant la fin du démarrage.** `#grid` est visible avant `setPrep` : le mode direct posé par l'essai était écrasé et la sortie
+  filmait du noir. Règle : en e2e, attendre la fin de `boot()` (`regieLed.prep` écrit), ou poser les réglages par `addInitScript`.

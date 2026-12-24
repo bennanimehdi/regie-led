@@ -37,9 +37,10 @@ test('trop de 4K : images perdues, alerte avec la vraie cause, et la limite est 
   const ok = run([out()], pc(), 20, st, 2e6); assert.equal(ok.level, 'ok');
   assert.equal(run([out({ vids: k4(5).map(v => ({ ...v, fps: 47 })) })], pc(), 20, st, 3e6).level, 'warn');      // tout près de la limite : prévient avant
 });
-test('décodage par le processeur : moins de capacité, menu conseillé', () => {
-  const r = run([out({ vids: [1, 2, 3, 4, 5].map(i => vid({ id: 'v' + i })) })], pc({ hwDecode: false, cores: 8 }));
+test('décodage par le processeur : moins de capacité, menu conseillé seulement sur puce Intel seule', () => {
+  const go = hwDecodeBest => run([out({ vids: [1, 2, 3, 4, 5].map(i => vid({ id: 'v' + i })) })], pc({ hwDecode: false, hwDecodeBest, cores: 8 })), r = go(true);
   assert.equal(r.level, 'warn'); assert.match(r.advice, /Décoder les vidéos avec la carte graphique/);
+  const n = go(false); assert.equal(n.level, 'warn'); assert.doesNotMatch(n.advice, /carte graphique/);      // NVIDIA (Lenovo, 24/12) : ce menu y fige les vidéos
 });
 test('autres logiciels, batterie, chaleur, disque', () => {
   assert.match(run([out()], pc({ sysCpu: 94 })).cause, /autres logiciels/);
