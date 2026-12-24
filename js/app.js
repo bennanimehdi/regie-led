@@ -2804,6 +2804,7 @@ function updateOutStatus() {
     el.title = stale || noCap ? 'Ferme la fenêtre de sortie, puis clique sur « Ouvrir la sortie » : elle doit être ouverte par ce bouton pour recevoir la fenêtre capturée.' : okSize ? (outInfo.fs ? 'Tout est bon.' : 'La sortie n\'est pas en plein écran : clique dans la fenêtre de sortie.')
       : `La fenêtre de sortie fait ${outInfo.w}×${outInfo.h} px alors que le mapping est réglé pour ${show.output.w}×${show.output.h} px : l'image sera redimensionnée.`;
   }
+  if (on && machine?.outLost?.main) { txt = `Écran « ${machine.outLost.main} » débranché`; cls = 'out-status warn'; }
   $('#out-banner').hidden = !(on && Date.now() - staleSeen < 4000);
   const extras = show.outputs.slice(1), openExtras = extras.filter(o => outIsOpen(o.id));
   if (extras.length) txt += ` · ${openExtras.length}/${extras.length} autre${extras.length > 1 ? 's' : ''} sortie${extras.length > 1 ? 's' : ''}${openExtras.length ? ' : ' + openExtras.map(o => o.name).join(', ') : ''}`;
@@ -2815,7 +2816,21 @@ function updateOutStatus() {
 const marginSt = newMargin(); let margin = null;
 function marginUpdate(outs) {
   margin = marginStep(marginSt, { machine, outs: outs.filter(x => x.r).map(({ o, r }) => ({ name: o.name, fps: r.inf.fps, ref: r.ref, late: r.h.late, dropped: dropLevel(r.h) === 'ok' ? 0 : realDrops(r.h), gpuMs: r.h.gpuMs, workMs: r.h.workMs, hidden: r.h.hidden, stuck: r.h.stuck, vids: r.h.vids })) });
-  if (margin?.alert) toast(`⚠ Marge ${margin.label} avant saccades : ${margin.cause}. À faire : ${margin.advice}.`, 'err');
+  if (margin?.alert) alertToast(`⚠ Marge ${margin.label} avant saccades : ${margin.cause}. À faire : ${margin.advice}.`);
+}
+/** Message d'alerte de la Santé ou de la marge : il s'efface dès que tout va bien (calmToast), sans attendre ses 7 secondes. */
+let alertMsg = '';
+function alertToast(msg) { alertMsg = msg; toast(msg, 'err'); }
+function calmToast() {
+  const t = $('#toast'); if (alertMsg && !t.hidden && t.textContent === alertMsg) { clearTimeout(toastT); t.hidden = true; }
+  alertMsg = '';
+}
+/** Écran d'une sortie débranché : dit une fois, tout de suite. */
+let lostTold = '';
+function lostUpdate(outs) {
+  const gone = outs.filter(x => x.r?.lost), sig = gone.map(x => x.o.id + x.r.lost).join();
+  if (sig && sig !== lostTold) { healthToastAt = Date.now(); alertToast(`⚠ ${gone.map(x => `« ${x.o.name} » : ${x.r.why[0]}`).join(' · ')}.`); }
+  lostTold = sig;
 }
 function marginHtml() {
   if (!margin) return '<div class="hp-marge off"><div class="hp-row"><b>Marge avant saccades</b><span>ouvre la sortie pour la mesurer</span></div></div>';
@@ -2840,6 +2855,8 @@ function outAlive(id) {
 function healthStep(o) {
   const inf = o.id === 'main' ? outInfo : outInfos[o.id];
   if (!outAlive(o.id) || !inf) { delete healthSt[o.id]; return (healthNow[o.id] = null); }
+  const lost = machine?.outLost?.[o.id];
+  if (lost) return (healthNow[o.id] = { ...outHealth((healthSt[o.id] ||= newHealth()), { lost }), inf, h: { ...inf.health, hidden: true } });      // hidden : pas compté dans la marge
   // Plus de nouvelles sans avoir été fermée : c'est un gel, pas une fermeture. L'état est gardé, pour ne pas repartir en « ouverture ».
   if (!outIsOpen(o.id)) return (healthNow[o.id] = { lvl: 'bad', ref: 60, why: ['la fenêtre de sortie ne répond plus : image figée'], inf: { ...inf, fps: 0 }, h: { late: 9, videos: 0, vids: [] } });
   const h = inf.health || {}, st = (healthSt[o.id] ||= newHealth());
@@ -2868,16 +2885,17 @@ function healthUpdate() {
   previewLoad();
   healthMachine();
   const outs = show.outputs.map(o => ({ o, r: healthStep(o) })), mach = healthMachineLevel();
-  marginUpdate(outs);
+  lostUpdate(outs); marginUpdate(outs);
   const low = margin && margin.level !== 'ok';                                  // marge faible : orange, même si tout est encore fluide
   const all = [...outs.filter(x => x.r).map(x => x.r.lvl), mach.lvl, low ? 'warn' : 'ok'], lvl = all.includes('bad') ? 'bad' : all.includes('warn') ? 'warn' : 'ok';
   if (lvl !== healthLevel) {
     const cause = [...outs.filter(x => x.r && x.r.lvl !== 'ok').map(x => x.o.name + ' : ' + x.r.why.join(', ')), ...mach.why, ...(low ? [`marge ${margin.label} (${margin.pct} %) : ${margin.cause}`] : [])].join(' · ') || 'tout est revenu à la normale';
     healthLog.unshift({ t: Date.now(), lvl, cause }); healthLog.length = Math.min(healthLog.length, 100);
     jrAdd('sante', { lvl, cause });
-    if (lvl === 'bad' && Date.now() - healthToastAt > 60000) { healthToastAt = Date.now(); toast('⚠ Santé : ' + cause, 'err'); }      // une fois par minute au plus : l'indicateur, lui, reste rouge
+    if (lvl === 'bad' && Date.now() - healthToastAt > 60000) { healthToastAt = Date.now(); alertToast('⚠ Santé : ' + cause); }      // une fois par minute au plus : l'indicateur, lui, reste rouge
     healthLevel = lvl;
   }
+  if (lvl === 'ok') calmToast();
   const b = $('#health');
   if (b) {
     b.className = 'health ' + lvl;
@@ -3020,7 +3038,7 @@ async function flagProblem() {
   bc.postMessage({ t: 'probleme', id, secs: PB_SECS });
   const me = pb; let ok = true;
   try {
-    await pbPut(id, 'etat.json', JSON.stringify({ id, heure, journal: jr.id, version: window.regieDesktop?.version || 'navigateur', onglet: tab, preparation: prepOn, antenne: jrLiveSummary(), marge: margin, sante: jrHealthSnapshot(), live, prep: prepOn ? prep.layers : null, message: $('#toast')?.textContent || '' }, null, 1));
+    await pbPut(id, 'etat.json', JSON.stringify({ id, heure, journal: jr.id, version: window.regieDesktop?.version || 'navigateur', onglet: tab, preparation: prepOn, antenne: jrLiveSummary(), marge: margin, sante: jrHealthSnapshot(), live, prep: prepOn ? prep.layers : null, message: $('#toast')?.hidden === false ? $('#toast').textContent : '' }, null, 1));
     await pbShot(id, 'regie-debut.jpg');
     // Une sortie figée ne répondra pas : on garde le reste. Si elle a commencé à répondre, elle est seulement lente : on lui laisse le temps.
     const late = secs => new Promise(res => setTimeout(res, secs * 1000));

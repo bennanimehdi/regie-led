@@ -25,9 +25,11 @@ export function dropLevel(h) {
 }
 
 /** Une seconde de mesure d'une sortie → { lvl, why, ref }. st = newHealth() de cette sortie ; hz = fréquence de l'écran (0 = inconnue). */
-export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDecodeBest = false }) {
+export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDecodeBest = false, lost = '' }) {
   // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement (ref sert aussi à la marge).
   const slow = h.allege ? Math.min(60, slowRate(hz)) : 0;
+  // Écran débranché : la fenêtre s'est repliée derrière la régie, à 1 image/s ; le dire, plutôt que d'annoncer un ralentissement (Lenovo, 24/12).
+  if (lost) { st.last = []; st.n = 0; st.stuck = false; return { lvl: 'bad', why: [`l'écran « ${lost} » s'est débranché : vérifie le câble et son alimentation, la sortie y reviendra toute seule`], ref: 60, lost }; }
   if (h.hidden) { st.last = []; st.n = 0; return { lvl: 'warn', why: ['fenêtre cachée ou réduite : l\'ordinateur la ralentit'], ref: 60 }; }
   if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: slow || 60, opening: true };
   st.hist.push(fps); if (st.hist.length > 300) st.hist.shift();
@@ -42,10 +44,13 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDeco
   const dl = dropLevel(h);
   if (dl !== 'ok') up(dl, `${realDrops(h)} images de vidéo perdues par seconde`);
   if (h.stuck?.length) up(st.stuck ? 'bad' : 'warn', `vidéo bloquée, elle attend ses images : ${h.stuck.map(x => `« ${x} »`).join(', ')}`);
+  const hard = fps < ref * 0.25 || (st.stuck && !!h.stuck?.length);          // mur presque arrêté, ou vidéo bloquée : visible tout de suite
   st.stuck = !!h.stuck?.length;
-  // Une seule mauvaise seconde (lancement d'un clip, changement de scène) : à surveiller ; « risque de coupure » s'il y en a deux sur trois.
-  st.last.push(now); if (st.last.length > 3) st.last.shift();
-  let lvl = now === 'bad' && st.last.filter(x => x === 'bad').length < 2 ? 'warn' : now;
+  // « Risque de coupure » (rouge) seulement si ça dure : cinq mauvaises secondes sur dix. Une chute de 1 à 4 s (changement de fenêtre sous
+  // Windows, lancement d'un clip) reste « à surveiller » : 3 à 5 rouges en 10 min pour une vidéo à 58 i/s faisaient peur pour rien.
+  st.last.push(hard ? 'hard' : now); if (st.last.length > 10) st.last.shift();
+  const soon = hard && st.last.slice(-3).filter(x => x === 'hard').length >= 2, lasts = st.last.filter(x => x === 'bad' || x === 'hard').length >= 5;
+  let lvl = now === 'bad' && !soon && !lasts ? 'warn' : now;
   if (lvl !== 'ok') {
     if (!h.videos && dl === 'ok' && !h.stuck?.length) why.push('aucune vidéo ne joue : le décodage des vidéos n\'y est pour rien');
     // Conseillé seulement sur un PC à puce Intel seule : avec une NVIDIA (Lenovo, 24/12), ce menu fige toutes les vidéos.

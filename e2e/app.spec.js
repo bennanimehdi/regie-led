@@ -185,6 +185,29 @@ test('raccourci d’un effet : appui court = préparation, appui long = sortie, 
   expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
 });
 
+test('télé débranchée : la régie le dit clairement, et le message s’efface quand elle revient', async () => {
+  await expect(regie.locator('#grid')).toBeVisible({ timeout: 20_000 });
+  const [out] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.locator('#open-out').click()]);
+  await out.waitForFunction(() => globalThis.__eng?.show);
+  // Écran externe imité : tant que tele = true, la fenêtre de sortie est « vue » dessus ; puis il disparaît de la liste.
+  await app.evaluate(({ screen, BrowserWindow }) => {
+    const vrai = screen.getDisplayMatching.bind(screen), tous = screen.getAllDisplays.bind(screen), pc = tous()[0], tele = { ...pc, id: 987654, label: 'TÉLÉ ESSAI', displayFrequency: 60 };
+    const same = (a, b) => a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+    globalThis.__tele = true;
+    screen.getAllDisplays = () => (globalThis.__tele ? [pc, tele] : [pc]);
+    screen.getDisplayMatching = r => { const w = BrowserWindow.getAllWindows().find(x => x.webContents.getURL().includes('output.html')); return w && same(w.getBounds(), r) ? (globalThis.__tele ? tele : pc) : pc.id === vrai(r).id ? vrai(r) : pc; };
+  });
+  const status = regie.locator('#out-status'), toast = regie.locator('#toast');
+  await regie.waitForTimeout(3500); await expect(status).not.toContainText('débranché');
+  await app.evaluate(() => { globalThis.__tele = false; });
+  await expect(status).toContainText('Écran « TÉLÉ ESSAI » débranché', { timeout: 10_000 });
+  await expect(toast).toContainText('vérifie le câble'); await expect(regie.locator('#health')).toHaveClass(/\bbad\b/);
+  await app.evaluate(() => { globalThis.__tele = true; });
+  await expect(status).not.toContainText('débranché', { timeout: 10_000 }); await expect(regie.locator('#health')).not.toHaveClass(/\bbad\b/);
+  await expect(toast).toBeHidden({ timeout: 9000 });
+  expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
+});
+
 test('régie rechargée juste après un lancement : le mur est retrouvé tel quel', async () => {
   await expect(regie.locator('#grid')).toBeVisible({ timeout: 20_000 });
   await regie.evaluate(() => globalThis.localStorage.setItem('regieLed.prep', '0')); await regie.reload();

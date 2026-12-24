@@ -52,11 +52,28 @@ test('un seul écran qui saccade parmi dix ; vidéo accélérée qui ne montre p
   assert.equal(dropLevel(h({ lost: 15, vids: [...nine, vid({ drop: 15, bad: true })] })), 'bad');
   assert.equal(run({ h: h({ lost: 20, vids: [vid({ rate: 1.5, drop: 20, bad: true })] }) }).lvl, 'bad');
 });
-test('une seule mauvaise seconde = à surveiller ; deux = risque de coupure ; retour au calme = fluide', () => {
-  const st = newHealth(); run({}, 5, st);
-  const bad = { fps: 20, h: h({ late: 9 }), hz: 60 };
-  assert.equal(outHealth(st, bad).lvl, 'warn'); assert.equal(outHealth(st, bad).lvl, 'bad');
-  assert.equal(outHealth(st, { fps: 60, h: h(), hz: 60 }).lvl, 'ok');
+const sec = (st, m = {}) => outHealth(st, { fps: 60, hz: 60, h: h(), ...m }).lvl;
+test('chute de 1 à 4 s (changement de fenêtre, Lenovo 24/12) : jamais rouge, et vert dès que c’est fini', () => {
+  for (const fps of [35, 42, 50]) for (const n of [1, 2, 3, 4]) {
+    const st = newHealth(); run({}, 10, st);
+    for (let i = 0; i < n; i++) assert.equal(sec(st, { fps, h: h({ late: 8 }) }), 'warn', `${fps} i/s, seconde ${i + 1}`);
+    assert.equal(sec(st), 'ok');
+  }
+});
+test('ralentissement qui dure : rouge à la 5e seconde, même entrecoupé', () => {
+  const a = newHealth(); run({}, 10, a); const bad = { fps: 35, h: h({ late: 8 }) };
+  assert.deepEqual([1, 2, 3, 4, 5, 6].map(() => sec(a, bad)), ['warn', 'warn', 'warn', 'warn', 'bad', 'bad']);
+  const b = newHealth(); run({}, 10, b); const seen = []; for (let i = 0; i < 12; i++) seen.push(sec(b, i % 2 ? {} : bad));
+  assert.ok(seen.includes('bad'));
+});
+test('mur presque arrêté ou vidéo bloquée : rouge dès la 2e seconde, sans attendre', () => {
+  const st = newHealth(); run({}, 10, st); const stop = { fps: 4, h: h({ late: 4 }) };
+  assert.equal(sec(st, stop), 'warn'); assert.equal(sec(st, stop), 'bad'); assert.equal(sec(st), 'ok');
+});
+test('écran de la sortie débranché : dit clairement, au lieu de « 1 image/s »', () => {
+  const st = newHealth(); run({}, 10, st);
+  const r = outHealth(st, { fps: 1, h: h({ late: 1 }), hz: 60, lost: 'HAIER' });
+  assert.equal(r.lvl, 'bad'); assert.match(r.why.join(), /« HAIER ».*débranché/); assert.doesNotMatch(r.why.join(), /images\/s/);
 });
 test('vraies pannes : sortie lente, écran à 30 Hz, fenêtre cachée, décodage processeur', () => {
   assert.equal(run({ fps: 30 }).lvl, 'bad'); assert.equal(run({ fps: 48 }).lvl, 'warn');

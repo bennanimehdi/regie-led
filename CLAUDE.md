@@ -240,3 +240,7 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-24 — Vidéo figée sur l'écran retour.** Trouvé par la relecture : une sortie passée en « Retour » gardait la marque « cachée » posée par l'ancien mode.
   Règle : un état posé par un mode d'affichage (`covered`) se remet à zéro dans TOUS les chemins qui dessinent la source (`frame` et `presentRetour`), et on
   essaie le changement de mode sortie ouverte, pas seulement l'ouverture dans chaque mode.
+- **2026-12-24 — Rouge pour rien sur le Lenovo.** Vidéos à 58 i/s, mais 3 à 5 rouges en 10 min : deux mauvaises secondes suffisaient, et la marge gardait les
+  saccades dix secondes de plus, donc le message sortait une fois le problème passé. Règles : rouge seulement si ça dure (5 s sur 10) ou si le mur s'arrête
+  presque ; un message d'alerte exige que le problème existe ENCORE et s'efface quand tout va bien ; `etat.json` (⚑) ne note que ce qui est visible à
+  l'écran. Écran débranché : la sortie se replie derrière la régie à 1 i/s, le dire (`lostScreens`) au lieu d'annoncer un ralentissement.

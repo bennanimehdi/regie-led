@@ -13,7 +13,7 @@ import { startServer } from '../serve.js';
 import { buildMenu } from './menu.js';
 import { setupUpdater } from './updater.js';
 import { bugReportUrl } from './bugreport.js';
-import { refitScheduler, sameRect } from './ecrans.js';
+import { lostScreens, refitScheduler, sameRect } from './ecrans.js';
 import { autoHwDecode, forgetOldChoice } from './decodage.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -238,15 +238,16 @@ function systemCpu() {
   cpuPrev = t;
   return sysCpu;
 }
+const outSeenOn = new Map();                                 // dernier écran externe de chaque sortie (ecrans.js, lostScreens)
 ipcMain.handle('regie:metrics', () => {
-  const m = app.getAppMetrics();
+  const m = app.getAppMetrics(), outsOn = [...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())]);
   let thermal = 'unknown'; try { thermal = powerMonitor.getCurrentThermalState?.() || 'unknown'; } catch { /* pas sur ce système */ }
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
     gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, memTotal: Math.round(os.totalmem() / 1048576), sysCpu: systemCpu(),
     gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow, hwDecodeBest: process.platform !== 'win32' || hwDecodeAuto(),
     // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
-    outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };
+    outHz: Object.fromEntries(outsOn.map(([id, d]) => [id, d?.displayFrequency || 0])), outLost: lostScreens(outSeenOn, outsOn, screen.getAllDisplays(), regieDisplay().id) };
 });
 ipcMain.handle('regie:prefer-capture', (_e, want) => { preferCap = { ...(want || {}), until: Date.now() + 20000 }; installCapture(false); return true; });
 function preferredSource(sources) {

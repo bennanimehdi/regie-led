@@ -1,7 +1,7 @@
 /* Changements d'écran : la sortie se recale une fois, sans jamais boucler (régie figée avec une télé HAIER, 18/12). */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { metricsMatter, sameRect, refitScheduler } from '../electron/ecrans.js';
+import { lostScreens, metricsMatter, sameRect, refitScheduler } from '../electron/ecrans.js';
 
 /** Minuterie factice : on avance le temps à la main. */
 function clock() {
@@ -47,4 +47,14 @@ test('une rafale de changements = un seul recalage par écran, après le calme',
   assert.deepEqual(done, []);                    // ça bouge encore : on attend
   c.run(400);
   assert.deepEqual(done.sort(), [1, 2]);
+});
+test('écran débranché : signalé jusqu’à son retour ; sortie déplacée à la main, fermée ou jamais sortie du PC : rien', () => {
+  const pc = { id: 1, label: 'PC' }, tele = { id: 2, label: 'HAIER' }, seen = new Map();
+  assert.deepEqual(lostScreens(seen, [['main', pc]], [pc, tele], 1), {});              // jamais sortie du PC
+  assert.deepEqual(lostScreens(seen, [['main', tele]], [pc, tele], 1), {});
+  for (let i = 0; i < 3; i++) assert.deepEqual(lostScreens(seen, [['main', pc]], [pc], 1), { main: 'HAIER' });
+  assert.deepEqual(lostScreens(seen, [['main', tele]], [pc, tele], 1), {});            // revenue
+  assert.deepEqual(lostScreens(seen, [['main', pc]], [pc, tele], 1), {});              // glissée sur le PC, télé toujours là
+  assert.deepEqual(lostScreens(seen, [['main', pc]], [pc], 1), {});                    // débrancher ensuite ne concerne plus la sortie
+  lostScreens(seen, [['main', tele]], [pc, tele], 1); lostScreens(seen, [], [pc], 1); assert.deepEqual(lostScreens(seen, [['main', pc]], [pc], 1), {});      // fermée puis rouverte
 });

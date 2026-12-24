@@ -20,7 +20,7 @@ const WINDOW = 10, WARMUP = 4, SKIP = 5;       // SKIP : secondes ignorées à l
 const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
 
 /** Mémoire des dernières secondes (une par régie). */
-export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0, alertAt: 0, n: 0, best: 0, limit: 0 }; }
+export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0, alertAt: 0, told: false, n: 0, best: 0, limit: 0 }; }
 
 /** Charges d'une seconde. s = { outs: [{ name, fps, ref, late, dropped, gpuMs, workMs, hidden, vids: [{ id, name, w, h, fps, ahead }] }], machine } */
 export function loadsOf(s, st = {}) {
@@ -54,7 +54,9 @@ export function marginStep(st, s, now = Date.now()) {
   // Une ou deux secondes isolées (lancement d'un clip, changement de scène) ne comptent pas : il en faut au moins trois sur dix.
   const hits = f => st.hist.filter(f).length;
   const late = hits(h => h.late >= 2), drop = hits(h => h.dropped >= 2 || h.stuck), slow = hits(h => h.slow), sign = Math.max(late, drop, slow);
-  const seen = sign >= 5 ? 1 : sign >= 3 ? 0.85 : 0;
+  // Trois secondes propres de suite : c'est fini, la jauge remonte tout de suite (avant, elle restait « épuisée » dix secondes de plus).
+  const trouble = h => h.late >= 2 || h.dropped >= 2 || h.stuck || h.slow, calm = !st.hist.slice(-3).some(trouble);
+  const seen = calm ? 0 : sign >= 5 ? 1 : sign >= 3 ? 0.85 : 0;
   if (st.hist.length === WINDOW) {                                                   // capacité de décodage apprise (voir plus haut)
     const mid = avg(st.hist.map(h => h.px));
     if (!sign) { st.best = Math.max(st.best, mid); if (mid > st.limit * 0.95) st.limit = 0; }
@@ -67,13 +69,17 @@ export function marginStep(st, s, now = Date.now()) {
   // Hystérésis de 5 points : la jauge ne clignote pas entre deux états.
   const k = st.level === 'ok' ? 0 : 5;
   const level = pct <= (st.level === 'bad' ? 10 : 5) ? 'bad' : pct <= 20 + k ? 'warn' : 'ok';
+  if (level !== st.level) st.told = false;
   st.since = level === st.level ? st.since + 1 : 0; st.level = level;
   const label = level === 'bad' ? 'épuisée' : level === 'warn' ? 'faible' : pct < 45 ? 'moyenne' : 'bonne';
   // Des images de vidéo perdues alors que la sortie reste fluide : c'est la lecture des vidéos. Des saccades sans aucun point chargé :
   // cause inconnue, on le dit, sans accuser un autre logiciel.
   const key = seen > topLoad && drop > Math.max(late, slow) ? 'lost' : seen > topLoad && topLoad < 0.55 ? 'other' : top;
-  const alert = level !== 'ok' && st.since === 3 && now - st.alertAt > 120000;      // dure depuis 3 s ; au plus un message toutes les 2 min
-  if (alert) st.alertAt = now;
+  // Message : le niveau dure depuis 3 s, une fois par épisode, au plus toutes les 2 min. S'il ne tient qu'à des saccades déjà vues, elles doivent
+  // durer (cinq secondes sur dix) et continuer en ce moment : pas de message pour une chute de 1 à 4 s, ni une fois que tout va bien.
+  const real = seen <= topLoad || (sign >= 5 && st.hist.slice(-3).filter(trouble).length >= 2);
+  const alert = level !== 'ok' && st.since >= 3 && !st.told && real && now - st.alertAt > 120000;
+  if (alert) { st.alertAt = now; st.told = true; }
   return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), main: seen > topLoad || topLoad < 0.1 ? '' : mainOf(top, s, outs), note: lowBattery(s.machine) ? `Batterie faible (${s.machine.battery} %) : branche le chargeur.` : '', alert };
 }
 

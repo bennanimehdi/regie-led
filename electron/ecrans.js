@@ -18,3 +18,16 @@ export function refitScheduler(run, delay = 400, timer = { set: setTimeout, clea
     return true;
   };
 }
+
+/** Sorties dont l'écran (télé, processeur LED) a disparu : { sortie: nom de l'écran }. seen (Map) retient le dernier écran externe de chaque
+ *  sortie ; outs = [[sortie, écran où elle est]]. Déplacée à la main sur l'écran de la régie (son ancien écran existe encore) : pas perdue. */
+export function lostScreens(seen, outs, displays, regieId) {
+  const lost = {};
+  for (const id of [...seen.keys()]) if (!outs.some(([o]) => o === id)) seen.delete(id);
+  for (const [id, on] of outs) {
+    if (on && on.id !== regieId) { seen.set(id, { id: on.id, label: on.label || 'écran externe' }); continue; }
+    const was = seen.get(id); if (!was) continue;
+    if (displays.some(d => d.id === was.id)) seen.delete(id); else lost[id] = was.label;
+  }
+  return lost;
+}

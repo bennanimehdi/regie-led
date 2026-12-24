@@ -56,6 +56,18 @@ test('une seconde de saccades au lancement d’un clip ne déclenche rien ; des 
   const r = run([out({ late: 5 })], pc(), 10, st, 3e6);
   assert.equal(r.level, 'bad'); assert.match(r.cause, /cause inconnue/); assert.equal(r.alerts, 1);
 });
+test('chute de 1 à 4 s : aucun message, et la jauge revient au vert 3 s après (Lenovo, 24/12)', () => {
+  for (const n of [1, 2, 3, 4]) {
+    const st = newMargin(); run([out()], pc(), 16, st);
+    assert.equal(run([out({ late: 8, fps: 40, dropped: 9 })], pc(), n, st, 2e6).alerts, 0, n + ' s');
+    const after = run([out()], pc(), 3, st, 3e6); assert.equal(after.alerts, 0); assert.equal(after.level, 'ok'); assert.equal(after.cause, '');
+  }
+});
+test('ralentissement qui dure puis s’arrête : un message pendant, aucun après', () => {
+  const st = newMargin(); run([out()], pc(), 16, st);
+  assert.equal(run([out({ late: 8, fps: 40 })], pc(), 9, st, 2e6).alerts, 1);
+  const after = run([out()], pc(), 4, st, 3e6); assert.equal(after.alerts, 0); assert.equal(after.level, 'ok');
+});
 test('ouverture de la sortie hachée, ou écran 120 Hz à 90 i/s : pas d’alerte', () => {
   const st = newMargin(); run([out({ fps: 20, late: 9 })], pc(), 5, st);
   assert.equal(run([out()], pc(), 12, st).alerts, 0);
