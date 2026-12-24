@@ -8,7 +8,7 @@ import { Meter, meterCtx, meterRunning } from './meter.js';
 import { outputById } from './model.js';
 import { Witness } from './witness.js';
 import { Mirror, MIRROR_CHANNEL } from './mirror.js';
-import { Cadence, atRisk, lateAfter } from './cadence.js';
+import { Cadence, atRisk, lateAfter, rendererOf } from './cadence.js';
 
 // Quelle sortie est cette fenêtre ? output.html = la principale (LED, mapping, son) ; output.html?out=<id> = une sortie secondaire
 // (retour conférenciers, autre salle…) : toute la composition ou une zone en plein cadre, sans ses calques masqués, sans son.
@@ -27,7 +27,7 @@ eng.note = m => { if (evq.length < 60) evq.push([Date.now(), m]); };
 
 const bc = new BroadcastChannel('regie-led');
 /* Cadence de dessin (cadence.js) : allégée seulement sur un PC à puce Intel dont les vidéos se figeraient. */
-const cadence = new Cadence(atRisk((() => { try { const x = eng.gl.getExtension('WEBGL_debug_renderer_info'); return x ? eng.gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; } catch { return ''; } })(), window.regieDesktop));
+const cadence = new Cadence(atRisk(rendererOf(eng.gl), window.regieDesktop));
 let state = null;
 const me = () => (state ? outputById(state.show, outId) : null);
 /** La sortie son choisie dans les Réglages existe-t-elle encore ? Sinon le son passe sur la sortie par défaut, et revient dessus dès
@@ -59,7 +59,8 @@ bc.onmessage = e => {
   const m = e.data;
   if (m.t === 'state') apply(m);
   else if (m.t === 'audio') eng.audio = m.v;
-  else if (m.t === 'status' && m.out && m.out !== outId) cadence.other(m.out, performance.now());
+  else if (m.t === 'status' && m.out && m.out !== outId) cadence.other(m.out, performance.now(), m.joue);
+  else if (m.t === 'lecture' && m.out && m.out !== outId) cadence.other(m.out, performance.now(), m.joue);      // sans attendre le statut
   else if (m.t === 'bye' && m.out) cadence.other(m.out, null);
   else if (m.t === 'probleme') report(m);
   else if (m.t === 'reload') location.reload();          // la régie a un code plus récent que cette fenêtre
@@ -187,18 +188,21 @@ function draw() {
   if (zone) eng.present('zone', w, h, { zone, fit: true }); else eng.present('comp', w, h, { fit: true });
 }
 requestAnimationFrame(loop);
+let joue = false;                                         // cette sortie joue une vidéo : dit aux autres, qui s'allègent aussi (cadence.js)
 if (cadence.risk) setInterval(() => {
-  const why = cadence.watch(performance.now(), [...eng.sources].filter(([, e]) => e.src.v && !e.src.stream && !e.src.idle).map(([id, e]) => {
+  const videos = [...eng.sources].filter(([, e]) => e.src.v && !e.src.stream && !e.src.idle).map(([id, e]) => {
     const v = e.src.v, playing = !v.paused && !v.ended && !v.error;
     return { id, playing, frames: v.getVideoPlaybackQuality?.().totalVideoFrames || 0, starved: playing && !v.seeking && v.readyState < 3 && +bufferedAhead(v) >= 1 };
-  }));
+  });
+  const now = videos.some(v => v.playing); if (now !== joue) { joue = now; bc.postMessage({ t: 'lecture', out: outId, joue }); }
+  const why = cadence.watch(performance.now(), videos);
   if (!why) return;
   hl.d.length = 0; hl.last = 0;                                               // le changement de rythme n'est pas une saccade
   evq.push([Date.now(), `dessin ${cadence.slow ? 'allégé à 30 images/s' : 'de nouveau à chaque image'} (${why})`]);
 }, 100);
 
 setInterval(() => bc.postMessage({
-  t: 'status', out: outId, w: Math.round(innerWidth * devicePixelRatio), h: Math.round(innerHeight * devicePixelRatio), health: healthSample(), ev: evq.splice(0),
+  t: 'status', out: outId, w: Math.round(innerWidth * devicePixelRatio), h: Math.round(innerHeight * devicePixelRatio), health: healthSample(), ev: evq.splice(0), joue,
   fs: isFs(), fps: eng.fps, audioBlocked: !!eng.audioBlocked, cameraError: eng.cameraError || '',
   v: version, noCapture: missingCapture(), linked: !!window.opener,
   via: liveScreens().map(id => (directStream(id) ? 'direct' : window.__ledRemote?.[id] ? 'relais' : 'rien')).join(','), rtc: relay.states().join(' '),

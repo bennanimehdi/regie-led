@@ -4,6 +4,7 @@
 import { ecoStep, MIRROR_CHANNEL } from './mirror.js';
 import { newHealth, outHealth, machineHealth, dropLevel, realDrops } from './health.js';
 import { Engine } from './engine.js';
+import { Cadence, rendererOf, atRisk } from './cadence.js';
 import * as M from './model.js';
 import { newMargin, marginStep } from './margin.js';
 import { initRemoteHost } from './remotehost.js';
@@ -4537,12 +4538,17 @@ function mirrorUse(t) {
   if (t - mirrorAsk > 1000) { mirrorAsk = t; mirrorBc.postMessage({ ask: true }); }
   return eng.mirrorOn(t);
 }
+/* PC à puce Intel : tant qu'une sortie joue une vidéo, la régie dessine aussi à 30/s, pour laisser la puce décoder (cadence.js).
+ * regieFrames compte tous les rafraîchissements : ce rythme voulu ne passe pas pour une régie qui rame (previewLoad). */
+let cadence = new Cadence(false), drawn = 0;
 function loop(t) {
-  engLive = eng;
-  if (show) refreshViewRect();
   requestAnimationFrame(loop);
   regieFrames++;
-  const skip = previewLight && (regieFrames & 1);           // aperçus allégés : une image sur deux
+  const why = cadence.watch(t, []); if (why) jrAdd('regie-dessin', { allege: cadence.slow, raison: why });
+  if (!cadence.due(t)) return;
+  engLive = eng; drawn++;
+  if (show) refreshViewRect();
+  const skip = previewLight && (drawn & 1);           // aperçus allégés : une image sur deux
   const mir = mirrorUse(t), still = previewLight || mir;                              // … et vidéos figées dans les aperçus, ou image reçue du mur
   for (const e of [eng, engPrep, engOut2]) if (e) e.stillVideos = still;
   document.body.classList.toggle('apercus-figes', previewLight && !mir);
@@ -4629,6 +4635,7 @@ async function boot() {
   bc = new BroadcastChannel('regie-led');
   bc.onmessage = e => {
     const m = e.data;
+    if (m.t === 'status' || m.t === 'lecture') cadence.other(m.out || 'main', performance.now(), m.joue); else if (m.t === 'bye') cadence.other(m.out || 'main', null);
     if (m.t === 'hello') push();
     else if (m.t === 'probleme-photos' || m.t === 'probleme-video' || m.t === 'probleme-fin') pbAnswer(m);
     else if (m.t === 'levels') { levels = m.l || {}; levelsAt = Date.now(); levelsRun = !!m.run; }
@@ -4650,6 +4657,7 @@ async function boot() {
     eng = new Engine({ role: 'preview', maxW: 960 });
     eng.videoUrl = optUrl;
     eng.audio = 0.5;
+    cadence = new Cadence(atRisk(rendererOf(eng.gl), window.regieDesktop));
     eng.onEnded = clipId => { if (live.cue >= 0 && Object.values(live.layers).some(L => L.clipId === clipId)) nextCue(); };
   } catch (e) { toast(e.message, 'err'); }
   mapping = initMapping({

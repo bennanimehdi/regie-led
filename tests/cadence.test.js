@@ -48,6 +48,28 @@ test('deux sorties : allégé dès qu’une vidéo joue, pas pour des textes ou 
   const vieux = new Cadence(true); vieux.other('salle', 0);
   assert.equal(vieux.watch(5000, [vid()]), null);                             // … ou ne répond plus
 });
+test('écran retour sans vidéo : allégé dès que le mur en joue une, 60 sinon, et retour à 60 dix secondes après', () => {
+  const c = new Cadence(true); c.other('main', 0, false);
+  assert.equal(c.watch(100, []), null);                                       // le mur n'affiche que des textes
+  c.other('main', 200, true); assert.equal(c.watch(300, []), 'vidéo sur une autre sortie'); assert.equal(draws(c, 60), 30);
+  for (let t = 1000; t <= 30000; t += 1000) { c.other('main', t, true); assert.equal(c.watch(t + 50, []), null); }
+  c.other('main', 30500, false); assert.equal(c.watch(40000, []), null); assert.equal(c.slow, true);
+  assert.equal(c.watch(40100, []), 'plus de vidéo'); assert.equal(c.slow, false);
+});
+test('sortie fermée, ou muette (plantée, plus aucune nouvelle) pendant une vidéo : retour à 60', () => {
+  const ferme = new Cadence(true); ferme.other('main', 0, true); ferme.watch(100, []); ferme.other('main', null);
+  assert.equal(ferme.watch(10200, []), 'plus de vidéo');
+  const plante = new Cadence(true); plante.other('main', 0, true); for (let t = 100; t <= 2900; t += 100) plante.watch(t, []);
+  assert.equal(plante.watch(12900, []), 'plus de vidéo');
+});
+test('fenêtre de la régie : 30 tant qu’une des sorties joue, interrogée à chaque image', () => {
+  const c = new Cadence(true); let n = 0, changes = 0; c.other('main', 0, false); c.other('retour', 0, false);
+  for (let i = 0; i < 300; i++) { const t = i * 1000 / 60; if (i % 60 === 0) { c.other('main', t, i >= 60); c.other('retour', t, false); } if (c.watch(t, [])) changes++; if (c.due(t)) n++; }
+  assert.equal(changes, 1); assert.ok(Math.abs(n - 180) <= 1, n + ' dessins');        // 60 la 1re seconde, puis 4 s à 30
+});
+test('ordinateur non concerné : une vidéo sur une autre sortie n’y change rien', () => {
+  const c = new Cadence(false); c.other('main', 0, true); assert.equal(c.watch(100, []), null); assert.equal(c.slow, false);
+});
 test('reste allégé pendant toute la lecture ; revient à 60 dix secondes après la dernière vidéo', () => {
   const c = new Cadence(true); c.other('salle', 0); c.watch(0, [vid()]);
   for (let t = 100; t <= 60000; t += 100) assert.equal(c.watch(t, [vid({ frames: t })]), null);
