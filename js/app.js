@@ -2843,7 +2843,7 @@ function healthStep(o) {
 async function healthMachine() {
   if (!window.regieDesktop?.metrics || Date.now() - machineAt < 2000) return;
   machineAt = Date.now();
-  try { machine = await window.regieDesktop.metrics(); if (machine) machine.chip = webglRenderer(); } catch { machine = null; }
+  try { machine = await window.regieDesktop.metrics(); if (machine) { machine.chip = webglRenderer(); if (jr.battery) machine.battery = Math.round(jr.battery.level * 100); } } catch { machine = null; }
 }
 const healthMachineLevel = () => machineHealth(machine);
 /* Aperçus allégés : quand la régie n'arrive plus à suivre l'écran (moins de 45 images/s pendant 3 s — HP à puce Intel seule :
@@ -2889,13 +2889,13 @@ function renderHealthPanel(outs, mach) {
     ${outs.map(({ o, r }) => `<div class="hp-out ${r ? r.lvl : 'off'}"><div class="hp-row"><i></i><b>${esc(o.name)}</b><span>${r ? LBL[r.lvl] : 'fenêtre fermée'}</span></div>
       ${r ? `<div class="hp-num"><span><b>${r.inf.fps}</b> i/s</span><span><b>${r.h.late ?? '–'}</b> saccades/s</span><span><b>${r.h.dropped ?? '–'}</b> img vidéo perdues/s</span><span><b>${r.h.videos ?? 0}</b> vidéo(s)</span><span>pire image ${r.h.maxMs ?? '–'} ms</span></div>${spark(o.id)}${r.why.length ? `<p class="hp-why">${esc(r.why.join(' · '))}</p>` : ''}${r.info ? `<p class="hp-why">${esc(r.info)}</p>` : ''}` : ''}</div>`).join('')}
     <div class="hp-out ${mach.lvl}"><div class="hp-row"><i></i><b>Ordinateur</b><span>${machine ? LBL[mach.lvl] : 'disponible dans l\'application Régie LED'}</span></div>
-      ${machine ? `<div class="hp-num"><span title="Régie LED seule / tout l'ordinateur">processeur <b>${machine.cpu} %</b>${machine.sysCpu != null ? ` (ordinateur ${machine.sysCpu} %)` : ''}</span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span><span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés (vidéos figées dans les aperçus, la sortie joue normalement)' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
+      ${machine ? `<div class="hp-num"><span title="Régie LED seule / tout l'ordinateur">processeur <b>${machine.cpu} %</b>${machine.sysCpu != null ? ` (ordinateur ${machine.sysCpu} %)` : ''}</span><span>mémoire <b>${(machine.mem / 1024).toFixed(1)} Go</b></span><span>chaleur <b>${({ nominal: 'normale', fair: 'correcte', serious: 'élevée', critical: 'critique' })[machine.thermal] || '–'}</b></span>${machine.onBattery && machine.battery != null ? `<span>batterie <b>${machine.battery} %</b></span>` : ''}<span>régie ${regieFps} i/s${previewLight ? ' · aperçus allégés (vidéos figées dans les aperçus, la sortie joue normalement)' : ''}</span></div>${mach.why.length ? `<p class="hp-why">${esc(mach.why.join(' · '))}</p>` : ''}` : `<div class="hp-num"><span>régie ${regieFps} i/s</span></div>`}</div>
     <div class="hp-log"><b>Journal</b>${healthLog.length ? healthLog.slice(0, 15).map(e => `<div class="${e.lvl}"><time>${new Date(e.t).toLocaleTimeString('fr-FR')}</time> ${esc(e.cause)}</div>`).join('') : '<div class="ok">Rien à signaler depuis l\'ouverture de la régie.</div>'}</div>
     ${pbHtml()}
     <div class="hp-jr"><b>Enregistreur de diagnostic</b><span>Un seul fichier à envoyer pour analyse : journaux, problèmes signalés (photos, vidéos) et show, sans tes vidéos. Il montre tes textes et ton écran : envoie-le seulement à la personne qui répare.</span>
       <div class="row"><a class="btn sm gold" href="/api/diagnostic?id=${jr.id}" download="diagnostic-regie-${jr.id}.zip" data-act="jr-save">⤓ Fichier à envoyer</a>${window.regieDesktop?.openJournals ? '<button class="btn sm" data-act="jr-folder">📂 Dossier des journaux</button>' : ''}</div></div>
     <span class="hp-grip" title="Tire pour agrandir ou réduire le panneau (double-clic : taille d'origine)"></span>
-    <p class="note">Orange ou rouge : vidéo trop lourde (convertis-la en MP4 H.264 1080p), ordinateur trop chaud ou sur batterie, trop de sorties ouvertes. La vignette Outputs et chaque sortie secondaire décodent aussi les vidéos.</p>`;
+    <p class="note">Orange ou rouge : vidéo trop lourde (convertis-la en MP4 H.264 1080p), ordinateur trop chaud, batterie sous 20 % sans chargeur, trop de sorties ouvertes. La vignette Outputs et chaque sortie secondaire décodent aussi les vidéos.</p>`;
 }
 /* ---------- enregistreur de diagnostic ----------
  * Pour analyser un problème sans être devant l'ordinateur : tout ce qui se passe est noté dans data/journaux/<date>.jsonl

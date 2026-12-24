@@ -545,7 +545,7 @@ coince. Pour trouver la bonne combinaison sur un PC donné, sans recompiler :
   (`reglages-bureau.json`, lues dans Windows au premier lancement puis à chaque démarrage). Le menu
   **Affichage → Décoder les vidéos avec la carte graphique** force l'un ou l'autre (redémarre la régie, réglage `hwDecode`).
   Le Mac garde le décodage par la carte graphique. La Santé conseille ce menu quand la sortie perd des images en décodage
-  processeur, et signale un PC sur batterie ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
+  processeur, et signale une batterie sous 20 % sans chargeur ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
 
 - **Affichage → Mode d'affichage** (redémarre la régie) : Normal ; A = sans composition directe (`--disable-direct-composition`) ;
   B = moteur OpenGL (`--use-angle=gl`) ; C = sans synchronisation verticale (`--disable-gpu-vsync`). Réglage `gfx` de

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { newHealth, outHealth, machineHealth, dropLevel, realDrops } from '../js/health.js';
+import { newHealth, outHealth, machineHealth, lowBattery, dropLevel, realDrops } from '../js/health.js';
 import { newMargin, marginStep } from '../js/margin.js';
 import { ecoStep, ECO_PX } from '../js/mirror.js';
 
@@ -53,6 +53,12 @@ test('vraies pannes : sortie lente, écran à 30 Hz, fenêtre cachée, décodage
 test('vidéo bloquée : signalée, même si la sortie tourne à 60 images/s', () => {
   const r = run({ h: h({ stuck: ['Logo'] }) }); assert.equal(r.lvl, 'bad'); assert.match(r.why[0], /bloquée.*« Logo »/);
   assert.equal(run({ h: h({ stuck: ['Logo'] }) }, 1).lvl, 'warn');
+});
+test('batterie : voyant vert sans chargeur, jaune seulement sous 20 %', () => {
+  const m = { mem: 700, memTotal: 36864, thermal: 'nominal', onBattery: true };
+  for (const battery of [100, 50, 20, undefined]) assert.deepEqual(machineHealth({ ...m, battery }), { lvl: 'ok', why: [] });
+  const r = machineHealth({ ...m, battery: 19 }); assert.equal(r.lvl, 'warn'); assert.match(r.why[0], /batterie faible \(19 %\).*chargeur/);
+  assert.equal(machineHealth({ ...m, battery: 4, onBattery: false }).lvl, 'ok'); assert.equal(lowBattery(null), false);      // en charge : rien
 });
 test('mémoire selon l’ordinateur', () => {
   const m = { mem: 8600, thermal: 'nominal', onBattery: false };

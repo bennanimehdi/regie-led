@@ -97,6 +97,12 @@ const hwDecodeAuto = () => {
   const v = (settings.gpuVendors || []).filter(x => x === GPU_INTEL || x === GPU_NVIDIA || x === GPU_AMD);
   return v.length > 0 && v.every(x => x === GPU_INTEL);
 };
+// HP, 18/12 : « processeur », essayé une fois le 21/11, était resté un mois et saturait le PC dès six vidéos. Ce choix est oublié une
+// seule fois sur un PC à puce Intel seule ; s'il est refait ensuite dans le menu, il est gardé.
+if (process.platform === 'win32' && settings.hwDecode === false && !settings.hwDecodeRevu) {
+  const v = settings.gpuVendors?.length ? settings.gpuVendors : winGpuVendors();
+  if (v?.length) { settings.gpuVendors = v; settings.hwDecodeRevu = true; if (hwDecodeAuto()) { delete settings.hwDecode; log.info('Décodage vidéo : ancien choix « processeur » oublié, retour à l\'automatique (puce Intel seule)'); } saveSettings(); }
+}
 const hwDecode = () => (process.platform === 'win32' ? (typeof settings.hwDecode === 'boolean' ? settings.hwDecode : hwDecodeAuto()) : true);
 const hwDecodeNow = hwDecode();                              // ce qui s'applique pour ce lancement
 if (!hwDecodeNow) app.commandLine.appendSwitch('disable-accelerated-video-decode');
@@ -336,7 +342,7 @@ const ctx = {
   },
   hwDecode: () => hwDecode(),
   setHwDecode: on => {
-    settings.hwDecode = !!on; saveSettings(); refreshMenu();
+    settings.hwDecode = !!on; settings.hwDecodeRevu = true; saveSettings(); refreshMenu();
     log.info(`Décodage vidéo choisi : ${on ? 'carte graphique' : 'processeur'} (au prochain démarrage)`);
     const r = dialog.showMessageBoxSync(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
       message: `Décodage des vidéos : ${on ? 'par la carte graphique' : 'par le processeur'}`, detail: 'Il s\'applique au redémarrage de la Régie LED (le show est enregistré).' });

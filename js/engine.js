@@ -7,6 +7,7 @@
  *      present('output') découpe la composition en zones et pose chaque zone sur la sortie HDMI (mapping).
  */
 import { MIRROR_FRESH } from './mirror.js';
+import { isCovered, opaqueFile, paintedBox } from './cover.js';
 import { transitionCode, hexToRgb, sliceMatrix, SHAPE_INDEX, shapePoints, shapeGroups, validPoly, fullQuad, zoneQuad, zonePoint, squareToQuad, newClip, isTimerClip, RETOUR_TIMER, isDark } from './model.js';
 import { createSource, sourceSig } from './sources.js';
 
@@ -397,6 +398,57 @@ export class Engine {
     const m = 4;                                                    // boxOf ajoute 2 px de chaque côté : deux zones bord à bord ne se recouvrent pas
     return a[0] + m >= b[0] + b[2] || b[0] + m >= a[0] + a[2] || a[1] + m >= b[1] + b[3] || b[1] + m >= a[1] + a[3];
   }
+  /** Taille et décalage du contenu dans sa zone (parts de zone), d'après l'ajustement, le recadrage et l'échelle du clip. */
+  fitOf(src, clip, rect) {
+    const side = v => Math.min(0.45, Math.max(0, +v || 0)), cl = side(clip.cropL), cr = side(clip.cropR), ct = side(clip.cropT), cb = side(clip.cropB);
+    const Ac = rect ? rect.px / rect.py : this.cw / this.ch, As = (src.w * (1 - cl - cr)) / (src.h * (1 - ct - cb)) || Ac;
+    let sx = 1, sy = 1;
+    const fit = src.stretch ? 'stretch' : clip.fit, k = Math.max(0.01, +clip.scale || 1);
+    if (fit === 'contain') { if (As > Ac) sy = Ac / As; else sx = As / Ac; }
+    else if (fit !== 'stretch') { if (As > Ac) sx = As / Ac; else sy = Ac / As; }
+    return { cl, cr, ct, cb, Ac, sx: sx * k, sy: sy * k, ox: (+clip.x || 0) * 0.5, oy: (+clip.y || 0) * 0.5 };
+  }
+  /** Vidéos de cette sortie entièrement cachées par des calques au-dessus (id de source → true) : elles gardent leur image mais ne sont
+   *  plus décodées (VideoSource.update). Au moindre doute (transparence, effet, forme, rotation, fondu en cours, son à jouer), la
+   *  vidéo continue. HP à puce Intel : deux vidéos sur six étaient lues derrière quatre zones qui remplissaient l'image. */
+  hiddenVideos() {
+    const out = new Map(), { show } = this, comp = show.comp; if (this.role !== 'output') return out;
+    const now = [], soon = [];                                     // rectangles pleins au-dessus : à cet instant / dès la fin d'un fondu court
+    const solid = (x, layer) => {
+      const clip = x && show.clips[x.clipId], src = clip && this.sources.get(x.sid)?.src;
+      if (!src?.ready || src.error || !opaqueFile(clip)) return null;
+      const rect = this.zoneRect(layer, clip); if (!this.simple(clip, layer.fx || NO_FX, rect, null)) return null;
+      const f = this.fitOf(src, clip, rect); return paintedBox(rect, comp, [f.sx, f.sy], [f.ox, f.oy]);
+    };
+    for (const layer of [...this.layers()].reverse()) {
+      const rt = this.rt[layer.id]; if (!rt || (!rt.cur && !rt.prev) || this.skipped(layer, rt)) continue;
+      for (const x of [rt.cur, rt.prev]) {
+        const clip = x && show.clips[x.clipId]; if (clip?.type !== 'video' || !x.sid) continue;
+        let hid = false;
+        if (clip.end !== 'next' && soon.length) {                  // « enchaîner la suite » : sa fin déclenche la suite, elle doit jouer
+          const r = this.zoneRect(layer, clip), b = r && this.boxOf([{ r }]), k = comp.w / this.cw, box = b ? [b[0] * k, (this.ch - b[1] - b[3]) * k, (b[0] + b[2]) * k, (this.ch - b[1]) * k] : paintedBox(null, comp);
+          const src = this.sources.get(x.sid)?.src;
+          if (r && !r.rot && !r.H) { const p = paintedBox(r, comp); if (p) box.splice(0, 4, ...p); }      // boxOf ajoute 2 px de marge : inutile sur une zone droite
+          hid = (isCovered(box, now) || (x === rt.cur && (!(rt.t >= 1) || src?.covered) && isCovered(box, soon))) && !this.audible(layer, clip, src);
+        }
+        out.set(x.sid, hid && out.get(x.sid) !== false);           // vidéo partagée par plusieurs zones : cachée partout ou nulle part
+      }
+      if (layer.mute || layer.opacity < 1 || (layer.blend && layer.blend !== 'normal')) continue;
+      const a = solid(rt.prev, layer), b = solid(rt.cur, layer), full = rt.started && rt.t >= 1, add = (l, x) => { if (x) l.push(x); };
+      if (rt.cur && !rt.prev && full) add(now, b);
+      else if (rt.cur && rt.prev && !rt.started) add(now, a);                                                            // l'ancien clip tient encore toute la place
+      else if (rt.cur && rt.prev && a && b && String(a) === String(b) && (rt.tr || 'fade') === 'fade') add(now, b);      // fondu enchaîné entre deux images pleines
+      if (rt.cur && rt.started && (full || (rt.fade <= 600 && (rt.tr || 'fade') === 'fade'))) add(soon, b);
+      if (layer.opaque && layer.zone && rt.cur && (rt.prev || full)) { const r = this.zoneRect(layer, null); if (r && !r.rot && !r.shape && !r.H) add(now, paintedBox(r, comp)); }
+      soon.push(...now.filter(x => !soon.includes(x)));
+    }
+    return out;
+  }
+  /** Cette vidéo s'entend-elle ? (volume, muet, calque éteint ; une vidéo sans piste son ne s'entend jamais) */
+  audible(layer, clip, src) {
+    if (this.silent || this.live?.mute || !(+clip.volume > 0) || layer.mute || layer.opacity <= 0) return false;
+    return !src?.silentFile?.();
+  }
   /** Source d'un clip de calque ; ouverte maintenant (calque de nouveau utile), elle démarre calée sur le lancement du clip. */
   sourceOf(x, clip, now) {
     const id = x.sid || x.clipId, old = this.sources.get(id), e = this.source(id, now, clip);
@@ -422,7 +474,7 @@ export class Engine {
       rt.cur = clipId ? { clipId, t0: L.t0, layer: layer.id } : null;
       rt.fade = Math.max(0, +(L.fade ?? layer.fade ?? 0.5)) * 1000;
       rt.tr = L.tr || 'fade';
-      rt.started = false;
+      rt.started = false; rt.t = 0;
       rt.late = first || now - L.t0 > rt.fade + 2500;      // fenêtre ouverte en cours de show : pas de fondu
       if (rt.cur) this.launch(rt, show.clips[clipId], L.t0, now, null, this.skipped(layer, rt));
     }
@@ -556,19 +608,12 @@ export class Engine {
   drawSource(e, clip, alpha, fx, env, rect, tr) {
     const gl = this.gl, src = e.src, plain = this.simple(clip, fx, rect, tr), p = this.use(plain ? 'plain' : 'src'), u = p.u;
     if (!plain) gl.uniform1i(u.u_tr, tr ? tr.code : 0); if (!plain) { gl.uniform1f(u.u_trT, tr ? tr.t : 0); gl.uniform1f(u.u_trIn, tr?.in ? 1 : 0); }
-    const cl = Math.min(0.45, Math.max(0, +clip.cropL || 0)), cr = Math.min(0.45, Math.max(0, +clip.cropR || 0));
-    const ct = Math.min(0.45, Math.max(0, +clip.cropT || 0)), cb = Math.min(0.45, Math.max(0, +clip.cropB || 0));
-    const Ac = rect ? rect.px / rect.py : this.cw / this.ch, As = (src.w * (1 - cl - cr)) / (src.h * (1 - ct - cb)) || Ac;
-    let sx = 1, sy = 1;
-    const fit = src.stretch ? 'stretch' : clip.fit;
-    if (fit === 'contain') { if (As > Ac) sy = Ac / As; else sx = As / Ac; }
-    else if (fit !== 'stretch') { if (As > Ac) sx = As / Ac; else sy = Ac / As; }
-    const k = Math.max(0.01, +clip.scale || 1);
+    const { cl, cr, ct, cb, Ac, sx, sy, ox, oy } = this.fitOf(src, clip, rect);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex); gl.uniform1i(u.u_tex, 0);
     if (rect) gl.uniform4f(u.u_rect, rect.x, 1 - rect.y - rect.h, rect.w, rect.h); else gl.uniform4f(u.u_rect, 0, 0, 1, 1);
     gl.uniform4f(u.u_crop, cl, cb, 1 - cr, 1 - ct);
-    gl.uniform2f(u.u_size, sx * k, sy * k);
-    gl.uniform2f(u.u_off, (+clip.x || 0) * 0.5, -(+clip.y || 0) * 0.5);
+    gl.uniform2f(u.u_size, sx, sy);
+    gl.uniform2f(u.u_off, ox, -oy);
     gl.uniform1f(u.u_alpha, alpha);
     if (plain) return this.quad();
     gl.uniform2f(u.u_res, this.cw, this.ch); gl.uniform1f(u.u_rrot, rect ? rect.rot : 0); gl.uniform1i(u.u_zshape, rect ? rect.shape : 0);
@@ -598,11 +643,12 @@ export class Engine {
     this.syncLayers(now);
     const env = { beat: (now - (live.beat0 || 0)) / 60000 * (show.bpm || 120), audio: this.audio };
     this.stamp = (this.stamp || 0) + 1;
+    const hid = this.hiddenVideos();
     const prep = (x, clip, rect) => {
       // Réglage changé sur un seul des clips d'une vidéo partagée (vitesse, fichier, découpe) : ce calque reprend sa propre lecture.
       const e0 = this.sources.get(x.sid);
       if (x === this.rt[x.layer]?.cur && e0?.share && e0.share !== this.shareKey(clip) && this.usersOf(x.sid).length > 1) this.launch(this.rt[x.layer], clip, this.rt[x.layer].t0, now, x.sid);
-      const e = this.sourceOf(x, clip, now);
+      const e = this.sourceOf(x, clip, now); if (e) e.src.covered = hid.get(x.sid) === true;
       const tw = rect ? Math.max(2, Math.round(rect.w * this.cw)) : this.cw, th = rect ? Math.max(2, Math.round(rect.h * this.ch)) : this.ch;
       if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; e.src.update(now, env, tw, th); }
       return e;
@@ -633,7 +679,7 @@ export class Engine {
       }
       let t = 0;
       if (rt.started) t = rt.fade > 0 ? Math.min(1, (now - rt.fadeT0) / rt.fade) : 1;
-      if (rt.started && t >= 1) rt.prev = null;
+      rt.t = t; if (rt.started && t >= 1) rt.prev = null;
       // Le son suit le fondu : le clip qui s'efface baisse, celui qui arrive monte (appliqué par la source à l'image suivante).
       const mute = layer.mute || layer.opacity <= 0;
       if (prev) setGain(prev, rt.prev && !mute ? 1 - t : 0);

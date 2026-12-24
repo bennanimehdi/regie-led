@@ -203,3 +203,13 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-18 — Filtrer un évènement retire aussi ce qu'il faisait par hasard.** La relecture de la bêta 25 a vu qu'ignorer `workArea` supprimait
   le retour de la sortie sur une télé rebranchée (il passait par ces évènements). Règle : quand on filtre un évènement, lister ce qu'il déclenchait
   et le rebrancher explicitement (`display-added`), avec un essai qui prouve le cas (pas seulement l'absence de boucle).
+- **2026-12-18 — HP encore en décodage processeur.** Le choix manuel fait le 21/11 (`hwDecode: false`, « par l'utilisateur ») est resté un mois :
+  6 vidéos = processeur à 100 %, sortie à 37–45 i/s. Règle : lire d'abord `decodage` / `decodageChoisi` dans la ligne `ordinateur`, et compter les
+  vidéos lues mais invisibles (calques du fond entièrement couverts par les zones). « Surtout à cause d'autres logiciels » s'affiche dès 25 points
+  d'écart, même quand la régie prend 65 à 73 % : ne pas s'y fier.
+- **2026-12-18 — « Le PC ne doit pas planter, je travaille comme je veux ».** Je demandais à Mehdi d'enlever des vidéos de ses colonnes. Règle :
+  c'est la régie qui s'allège seule, jamais à lui de changer sa façon de faire. `hiddenVideos()` (sortie) arrête une vidéo entièrement cachée
+  (`js/cover.js`) en gardant son image ; au moindre doute (transparence, effet, son audible, « enchaîner ») elle continue. Arrêter une vidéo juste
+  après `play()` donne une `AbortError` : ce n'est pas un son bloqué par le navigateur.
+- **2026-12-18 — Voyant jaune « juste parce qu'on n'est pas branché ».** Mehdi : un voyant qui n'est pas vert fait peur. Règle : le voyant ne passe
+  au jaune que s'il y a quelque chose à faire maintenant ; une simple information s'affiche en gris. Batterie : seulement sous 20 % (`lowBattery`).

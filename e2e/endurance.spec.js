@@ -78,7 +78,7 @@ test('scène lourde : la régie montre l’image du mur sans relire les vidéos 
   const playing = () => regie.evaluate(() => [...globalThis.__vids].filter(v => v.src && !v.paused).length);
   // Elles ont d'abord démarré (premier lancement), puis se sont toutes figées : le miroir a pris le relais.
   await expect.poll(async () => [await regie.evaluate(() => globalThis.__vids.size), await playing()].join(), { timeout: 15_000 }).toMatch(/^[2-9],0$/);
-  await expect.poll(() => out.evaluate(() => [...globalThis.__eng.sources.values()].filter(e => e.src.ready && !e.src.v.paused).length), { timeout: 15_000 }).toBe(2);
+  await expect.poll(() => out.evaluate(() => [...globalThis.__eng.sources.values()].filter(e => e.src.ready && !e.src.v.paused).length), { timeout: 15_000 }).toBe(1);      // celle du dessous, entièrement cachée, n'est plus décodée
   await expect.poll(() => preview(0.25), { timeout: 10_000 }).toBe('010'); expect(await preview(0.75)).toBe('110');         // à l'endroit
   await column(1);                                                              // la régie ne peut le montrer que grâce au mur : ses vidéos sont figées
   await expect.poll(() => preview(0.25), { timeout: 10_000 }).toBe('100'); expect(await preview(0.75)).toBe('001');

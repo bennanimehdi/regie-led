@@ -6,10 +6,10 @@
  * - décodage : pixels de vidéo lus par seconde. La capacité réelle de la puce est inconnue : elle s'apprend. Dix secondes fluides
  *   prouvent qu'elle fait au moins autant ; des images perdues pendant dix secondes montrent sa limite. Tant que rien n'est prouvé,
  *   ce point dit au plus « moyenne » (DECODE_MAX) : un M3 Max lit sans peine six 4K à 60 images/s, là où un petit PC cale à deux ;
- * - processeur, chaleur, mémoire (sur batterie : réserve comptée un peu plus juste, et le chargeur est rappelé) ; avance de lecture des vidéos (disque lent, OneDrive) ;
+ * - processeur, chaleur, mémoire (batterie sous 20 % : réserve comptée un peu plus juste, et le chargeur est rappelé) ; avance de lecture des vidéos (disque lent, OneDrive) ;
  * - signes déjà visibles sur 10 s : images en retard, images de vidéo perdues. */
 
-import { memLimit } from './health.js';
+import { lowBattery, memLimit } from './health.js';
 
 export const DECODE_HW = 800e6, DECODE_PER_CORE = 45e6, DECODE_MAX = 0.75, DECODE_APPLE_MAX = 3e9;
 /** Capacité de départ du décodage par la carte graphique. Seules les puces dont la capacité a été mesurée ont plus que la valeur
@@ -50,7 +50,7 @@ export function marginStep(st, s, now = Date.now()) {
   if (st.hist.length > WINDOW) st.hist.shift();
   if (st.hist.length < WARMUP) return wait;
 
-  const keys = Object.keys(st.hist[0].loads), mean = Object.fromEntries(keys.map(k => [k, avg(st.hist.map(h => h.loads[k])) * (s.machine?.onBattery && k !== 'mem' && k !== 'decode' ? 1.15 : 1)]));   // sur batterie, la puissance peut baisser d'un coup
+  const keys = Object.keys(st.hist[0].loads), mean = Object.fromEntries(keys.map(k => [k, avg(st.hist.map(h => h.loads[k])) * (lowBattery(s.machine) && k !== 'mem' && k !== 'decode' ? 1.15 : 1)]));   // batterie faible : la puissance peut baisser d'un coup
   // Une ou deux secondes isolées (lancement d'un clip, changement de scène) ne comptent pas : il en faut au moins trois sur dix.
   const hits = f => st.hist.filter(f).length;
   const late = hits(h => h.late >= 2), drop = hits(h => h.dropped >= 2 || h.stuck), slow = hits(h => h.slow), sign = Math.max(late, drop, slow);
@@ -74,12 +74,12 @@ export function marginStep(st, s, now = Date.now()) {
   const key = seen > topLoad && drop > Math.max(late, slow) ? 'lost' : seen > topLoad && topLoad < 0.55 ? 'other' : top;
   const alert = level !== 'ok' && st.since === 3 && now - st.alertAt > 120000;      // dure depuis 3 s ; au plus un message toutes les 2 min
   if (alert) st.alertAt = now;
-  return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), main: seen > topLoad || topLoad < 0.1 ? '' : mainOf(top, s, outs), note: s.machine?.onBattery ? 'Ordinateur sur batterie : il se bride pour économiser, branche le chargeur.' : '', alert };
+  return { pct, level, label, ...explain(level === 'ok' && load < 0.55 ? '' : key, s, outs), main: seen > topLoad || topLoad < 0.1 ? '' : mainOf(top, s, outs), note: lowBattery(s.machine) ? `Batterie faible (${s.machine.battery} %) : branche le chargeur.` : '', alert };
 }
 
 /** Point le plus chargé, en quelques mots, même quand tout va bien : sans lui, « 70 % » avec presque rien à l'écran paraissait faux. */
 function mainOf(key, s, outs) {
-  const m = s.machine || {}, n = outs.flatMap(o => o.vids || []).length, bat = m.onBattery ? ', compté plus juste sur batterie' : '';
+  const m = s.machine || {}, n = outs.flatMap(o => o.vids || []).length, bat = lowBattery(m) ? ', compté plus juste car la batterie est faible' : '';
   switch (key) {
     case 'decode': return `lecture de ${n > 1 ? `${n} vidéos` : 'la vidéo'}${m.hwDecode === false ? ' par le processeur' : ''}`;
     case 'gpu': return 'dessin des images par la carte graphique' + bat;
@@ -103,7 +103,7 @@ function explain(key, s, outs) {
       advice: lighter + (m.hwDecode === false ? ' ; ou menu Affichage → « Décoder les vidéos avec la carte graphique »' : '') };
     case 'gpu': return { cause: 'la carte graphique est très occupée', advice: `retire un effet ou un calque${outs.length > 1 ? ', ou ferme une sortie secondaire' : ''}` };
     case 'work': return { cause: 'la préparation de chaque image prend presque tout le temps disponible', advice: 'retire des calques, ou arrête une vidéo' };
-    case 'cpu': { const others = (m.sysCpu || 0) > (m.cpu || 0) + 25;
+    case 'cpu': { const others = (m.sysCpu || 0) > (m.cpu || 0) * 2 + 10;      // « surtout » : ils prennent plus que la régie (HP, 18/12 : régie 65 %, reste 35 %, et le message accusait le reste)
       return { cause: `processeur à ${Math.min(100, Math.max(m.cpu || 0, m.sysCpu || 0))} %${others ? ', surtout à cause d\'autres logiciels' : ''}`, advice: others ? 'ferme les autres logiciels (navigateur, OneDrive, mises à jour…)' : n ? lighter : 'retire des effets ou des calques' }; }
     case 'heat': return { cause: 'ordinateur chaud : il se bride pour refroidir', advice: 'surélève-le, dégage les aérations, éloigne-le des projecteurs' };
     case 'mem': return { cause: `la régie utilise ${((m.mem || 0) / 1024).toFixed(1).replace('.', ',')} Go de mémoire`, advice: 'dès une pause, ferme et rouvre la régie' };

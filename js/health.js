@@ -54,13 +54,17 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
 
 /** Mémoire à ne pas dépasser (Mo), selon l'ordinateur : 8 Go utilisés sont graves sur un PC de 16 Go, pas sur un Mac de 36 Go. */
 export const memLimit = m => (m?.memTotal > 0 ? Math.min(12288, m.memTotal * 0.55) : 6000);
+/** Batterie à signaler : débranché ET sous 20 %. Au-dessus (ou niveau inconnu), rien : un voyant jaune « juste parce qu'on n'est pas
+ *  branché » fait peur pour rien (Mehdi, 18/12). m.battery = niveau en %. */
+export const BATTERY_LOW = 20;
+export const lowBattery = m => !!m?.onBattery && m.battery != null && m.battery < BATTERY_LOW;
 /** Santé de l'ordinateur (mesures de l'application de bureau). */
 export function machineHealth(m) {
   if (!m) return { lvl: 'ok', why: [] };
   const why = []; let lvl = 'ok';
   const up = (l, msg) => { why.push(msg); if (RANK[l] > RANK[lvl]) lvl = l; };
   if (m.thermal === 'critical') up('bad', 'ordinateur très chaud : il se bride'); else if (m.thermal === 'serious') up('warn', 'ordinateur chaud : il commence à se brider');
-  if (m.onBattery) up('warn', 'ordinateur sur batterie : il se bride pour économiser (branche le chargeur pendant le show)');
+  if (lowBattery(m)) up('warn', `batterie faible (${m.battery} %) : branche le chargeur`);
   const go = `Régie LED utilise ${(m.mem / 1024).toFixed(1).replace('.', ',')} Go de mémoire${m.memTotal ? ` sur ${Math.round(m.memTotal / 1024)}` : ''}`, max = memLimit(m);
   if (m.mem > max) up('bad', go); else if (m.mem > max * 0.7) up('warn', go);
   return { lvl, why };
