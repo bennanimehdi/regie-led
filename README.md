@@ -464,6 +464,11 @@ latéraux ». Une scène peut avoir jusqu'à **20 calques**.
 
 ## Indicateur Santé
 
+Sur un PC Windows à puce Intel (décodage par la carte graphique), une sortie peut passer d'elle-même à **30 dessins par seconde** quand
+deux vidéos jouent, même le temps d'un fondu (ou une seule, sur plusieurs sorties), ou dès qu'une vidéo se fige : sans cela, le dessin prend la place du décodage et toutes les
+vidéos s'arrêtent (`js/cadence.js`). La Santé l'indique sans alerte ; retour à 60 dix secondes après la dernière vidéo. Les autres sorties (écran retour) et la
+fenêtre de la régie s'allègent en même temps. Limite connue : cinq ou six vidéos HD sur deux sorties qui montrent tout le mur restent trop lourdes.
+
 Pastille **« Santé »** dans la barre du haut : verte (fluide), orange (à surveiller), rouge clignotante (risque de coupure, avec un
 message). Chaque fenêtre de sortie mesure chaque seconde ses images par seconde, ses **saccades** (images affichées en retard), les
 **images de vidéo perdues** par le décodeur, le nombre de vidéos en cours et celles plus grandes que du 1080p ; l'application de
@@ -544,8 +549,9 @@ coince. Pour trouver la bonne combinaison sur un PC donné, sans recompiler :
   n'a que des puces Intel, processeur s'il a une carte NVIDIA ou AMD. Les cartes sont mémorisées dans `gpuVendors`
   (`reglages-bureau.json`, lues dans Windows au premier lancement puis à chaque démarrage). Le menu
   **Affichage → Décoder les vidéos avec la carte graphique** force l'un ou l'autre (redémarre la régie, réglage `hwDecode`).
-  Le Mac garde le décodage par la carte graphique. La Santé conseille ce menu quand la sortie perd des images en décodage
-  processeur, et signale un PC sur batterie ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
+  Un ancien choix contraire à l'automatique est oublié une seule fois (`electron/decodage.js`, réglage `hwDecodeRevu`) ; refait ensuite, il est gardé.
+  Le Mac garde le décodage par la carte graphique. Sur un PC à puce Intel seule, la Santé conseille ce menu quand la sortie perd des images en décodage
+  processeur, et signale une batterie sous 20 % sans chargeur ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
 
 - **Affichage → Mode d'affichage** (redémarre la régie) : Normal ; A = sans composition directe (`--disable-direct-composition`) ;
   B = moteur OpenGL (`--use-angle=gl`) ; C = sans synchronisation verticale (`--disable-gpu-vsync`). Réglage `gfx` de

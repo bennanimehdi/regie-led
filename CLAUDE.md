@@ -203,3 +203,40 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-18 — Filtrer un évènement retire aussi ce qu'il faisait par hasard.** La relecture de la bêta 25 a vu qu'ignorer `workArea` supprimait
   le retour de la sortie sur une télé rebranchée (il passait par ces évènements). Règle : quand on filtre un évènement, lister ce qu'il déclenchait
   et le rebrancher explicitement (`display-added`), avec un essai qui prouve le cas (pas seulement l'absence de boucle).
+- **2026-12-18 — HP encore en décodage processeur.** Le choix manuel fait le 21/11 (`hwDecode: false`, « par l'utilisateur ») est resté un mois :
+  6 vidéos = processeur à 100 %, sortie à 37–45 i/s. Règle : lire d'abord `decodage` / `decodageChoisi` dans la ligne `ordinateur`, et compter les
+  vidéos lues mais invisibles (calques du fond entièrement couverts par les zones). « Surtout à cause d'autres logiciels » s'affiche dès 25 points
+  d'écart, même quand la régie prend 65 à 73 % : ne pas s'y fier.
+- **2026-12-18 — « Le PC ne doit pas planter, je travaille comme je veux ».** Je demandais à Mehdi d'enlever des vidéos de ses colonnes. Règle :
+  c'est la régie qui s'allège seule, jamais à lui de changer sa façon de faire. `hiddenVideos()` (sortie) arrête une vidéo entièrement cachée
+  (`js/cover.js`) en gardant son image ; au moindre doute (transparence, effet, son audible, « enchaîner ») elle continue. Arrêter une vidéo juste
+  après `play()` donne une `AbortError` : ce n'est pas un son bloqué par le navigateur.
+- **2026-12-18 — Voyant jaune « juste parce qu'on n'est pas branché ».** Mehdi : un voyant qui n'est pas vert fait peur. Règle : le voyant ne passe
+  au jaune que s'il y a quelque chose à faire maintenant ; une simple information s'affiche en gris. Batterie : seulement sous 20 % (`lowBattery`).
+- **2026-12-24 — HP : vidéos figées, « 60 i/s » partout.** Puce Intel + Windows + décodage par la carte graphique : plusieurs fenêtres qui dessinent
+  60 fois par seconde occupent toute la file de la puce, le décodeur n'a plus son tour (vidéos à 0 i/s, données pourtant chargées). Ni Electron (43 à 46),
+  ni le pilote, ni le vumètre, ni le miroir. `js/cadence.js` dessine les sorties à 30 sur ces PC seulement, dès deux vidéos (ou deux sorties). Règles : regarder les
+  images de chaque VIDÉO, jamais seulement celles de la fenêtre ; répéter chaque mesure (le gel est irrégulier, un essai réussi ne prouve rien) ;
+  comparer à une page nue avec le même nombre de FENÊTRES ; vérifier le décodeur réel (CDP `Media`, `kVideoDecoderName`) : OpenGL « réglait » le gel en
+  passant au processeur. Une fenêtre sans vidéo (retour,
+  régie) qui reste à 60 fige aussi le mur : les sorties s'annoncent leurs vidéos (`joue`, message `lecture`) et TOUTES passent à 30, régie comprise. Mesuré
+  avec les vrais clips (lectures avec un arrêt > 0,4 s) : retour 53/57 → 2/54 ; lancement à froid 25/47 → 0/44. Limite non réglée : colonnes de 5 à 6
+  vidéos sur DEUX sorties qui montrent tout le mur (58/87 ; certaines vidéos à 8–18 i/s). `npm run gates` sous Windows demande Python.
+- **2026-12-24 — Test qui lisait le mur trop tôt.** Deux colonnes ont le même état de lecture (« ccJJJJ ») : attendre cet état ne prouve pas que la colonne
+  a changé. Règle : attendre d'abord ce qui distingue le nouveau du vieux (l'image), puis vérifier tout le reste. Essais de quelques secondes = trop
+  optimistes : le pire gel n'est apparu qu'en mesurant 45 s par colonne pendant 10 min.
+- **2026-12-24 — Changer un rythme = revoir tout ce qui le juge.** La relecture a trouvé quatre fausses mesures après le passage à 30 : ouverture d'une 2e
+  sortie (« Marge épuisée »), retour à 60, saccades non comptées, fréquence inconnue. Règle : pour un nouveau rythme, essayer aussi les changements
+  (ouverture, passage, retour) dans la Santé **et** la marge, pas seulement le régime établi.
+- **2026-12-24 — Lenovo (RTX 4050) : l'app installée était en « carte graphique », choisi à la main.** Ce mode fige toutes les vidéos (0,1 à 9 i/s, arrêts de
+  30 s) ; par le processeur, aucun arrêt. Nos propres messages Santé et Marge conseillaient ce menu à tous les PC. Règles : un conseil affiché dépend
+  du matériel (`hwDecodeBest`) ; un ancien choix contraire à l'automatique est oublié une fois (`electron/decodage.js`) ; lire le réglage de l'app INSTALLÉE,
+  un essai avec un profil neuf ne le voit pas.
+- **2026-12-24 — Essai qui agit avant la fin du démarrage.** `#grid` est visible avant `setPrep` : le mode direct posé par l'essai était écrasé et la sortie
+  filmait du noir. Règle : en e2e, attendre la fin de `boot()` (`regieLed.prep` écrit), ou poser les réglages par `addInitScript`.
+- **2026-12-24 — Un essai « capricieux » cachait un vrai défaut.** « Accès rapide » échouait 1 à 2 fois sur 3 sur le Lenovo avec la télé, puis passait avec une version
+  qui n'y changeait rien : c'était de la chance. Cause : la copie locale de la sortie n'est écrite que 300 ms après un lancement ; régie rechargée avant, le
+  mur était oublié (`pagehide` l'écrit maintenant). Règle : un essai qui repasse sans raison n'est pas réparé ; lire la ligne exacte et forcer le cas.
+- **2026-12-24 — Vidéo figée sur l'écran retour.** Trouvé par la relecture : une sortie passée en « Retour » gardait la marque « cachée » posée par l'ancien mode.
+  Règle : un état posé par un mode d'affichage (`covered`) se remet à zéro dans TOUS les chemins qui dessinent la source (`frame` et `presentRetour`), et on
+  essaie le changement de mode sortie ouverte, pas seulement l'ouverture dans chaque mode.

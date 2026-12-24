@@ -138,7 +138,8 @@ class VideoSource extends Base {
   }
   play() {
     const v = this.v, p = v.play();
-    if (p) p.catch(() => {
+    if (p) p.catch(e => {
+      if (e?.name === 'AbortError') return;                                  // arrêtée par nous juste après son départ (cachée, pause) : pas un refus du navigateur, le son reste
       if (!v.muted) { this.blocked = true; v.muted = true; this.eng.audioBlocked = true; v.play().catch(() => {}); }
     });
   }
@@ -152,10 +153,12 @@ class VideoSource extends Base {
     // téléchargée en double — seule la sortie la joue. HP à puce Intel : chaque vidéo était lue 2 à 3 fois (sortie + aperçus),
     // et les vidéos de la sortie attendaient leurs données en boucle. Au retour à la normale, elle repart calée sur le mur.
     // Jamais une vidéo qui enchaîne la suite à sa fin (clip.end = 'next') : c'est sa fin, dans la régie, qui déclenche la suite.
-    if (this.eng.role !== 'output' && this.eng.stillVideos && this.clip.end !== 'next') {
+    // Sortie : même arrêt pour une vidéo entièrement cachée par d'autres (eng.hiddenVideos) ; elle repart calée dès qu'elle se découvre.
+    if (this.eng.role === 'output' ? this.covered : this.eng.stillVideos && this.clip.end !== 'next') {
       // Tout de suite, sans attendre la première image (une vidéo en pause la charge quand même) : lire une 4K pendant la seconde de
       // son lancement, en plus de la sortie, suffisait à mettre le mur en retard pour une vingtaine de secondes.
-      if (!v.paused) { v.pause(); this.stilled = true; }
+      if (!this.stilled && this.covered) this.note('cachée par d\'autres vidéos : plus décodée', '');
+      if (!v.paused || this.covered) { this.stilled = true; v.pause(); }
       if (this.ready) return;
     } else if (this.stilled) { this.stilled = false; this.start(this.t0); }
     if (this.frozen()) {                                                     // figée sur le point de départ (image seule)
@@ -183,7 +186,7 @@ class VideoSource extends Base {
    *  saturé), est relancée — plusieurs fois s'il le faut, et c'est noté dans le journal (Aide → Ouvrir le dossier des journaux). */
   watchdog(v) {
     const now = performance.now();
-    if (this.held || this.pausedAt || v.ended || this.frozen()) { this.stuckAt = 0; return; }
+    if (this.stilled || this.held || this.pausedAt || v.ended || this.frozen()) { this.stuckAt = 0; return; }
     if (v.paused) {                                                       // lecture refusée ou interrompue : on relance (au plus toutes les 1,5 s)
       if (now - (this.kickAt || 0) > 1500) { this.kickAt = now; if (this.kicks++ >= 1) console.warn(`Vidéo « ${this.clip.name || this.clip.src} » en pause à la sortie : relance`); this.note('en pause : relancée', ''); this.play(); }
       return;
@@ -205,6 +208,16 @@ class VideoSource extends Base {
     if (!(isFinite(b) && b > a)) return 0;
     if (this.stilled) { const len = b - a, el = ((this.pausedAt || Date.now()) - this.t0) / 1000 * this.v.playbackRate; return this.loops() ? (el % len) / len : Math.min(1, el / len); }   // figée dans l'aperçu : d'après le temps écoulé
     return Math.min(1, Math.max(0, (this.v.currentTime - a) / (b - a)));
+  }
+  /** Fichier sans piste son : certain seulement après deux secondes vraiment lues, son ouvert, sans un octet de son (retenu pour ce fichier, oublié s'il en vient). */
+  silentFile() {
+    const v = this.v, known = this.eng.silentFiles ||= new Set(), key = this.clip.src;
+    if (v.webkitAudioDecodedByteCount !== 0) { known.delete(key); return false; }
+    if (known.has(key)) return true;
+    const t = v.currentTime, d = t - (this.heardT ?? t); this.heardT = t;             // temps de vidéo réellement lu : une attente de données ne compte pas
+    if (v.muted || v.paused || v.seeking || v.readyState < 3 || d < 0 || d > 1) { this.heard = 0; return false; }
+    if ((this.heard = (this.heard || 0) + d) > 2) known.add(key);
+    return known.has(key);
   }
   dispose() { const v = this.v; v.pause(); v.removeAttribute('src'); v.load(); super.dispose(); }
 }

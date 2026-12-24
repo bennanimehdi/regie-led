@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { newHealth, outHealth, machineHealth, dropLevel, realDrops } from '../js/health.js';
+import { newHealth, outHealth, machineHealth, lowBattery, dropLevel, realDrops } from '../js/health.js';
 import { newMargin, marginStep } from '../js/margin.js';
 import { ecoStep, ECO_PX } from '../js/mirror.js';
 
@@ -14,6 +14,21 @@ test('tout va bien : 60 Hz, 120 Hz qui descend à 80 images/s, vidéo 4K fluide'
   assert.equal(run({}).lvl, 'ok');
   assert.equal(run({ hz: 120, fps: 80 }).lvl, 'ok');
   assert.deepEqual(run({ h: h({ heavy: ['Fond (3840×2160)'] }) }).why, []);
+});
+test('dessin allégé exprès (puce Intel) : 30 images/s à 60 Hz et 25 à 50 Hz sont normales, un vrai ralentissement alerte encore', () => {
+  const r = run({ fps: 30, h: h({ allege: true }) }); assert.equal(r.lvl, 'ok'); assert.equal(r.ref, 30); assert.match(r.info, /puce Intel/);
+  assert.equal(run({ fps: 25, hz: 50, h: h({ allege: true }) }).lvl, 'ok');
+  assert.equal(run({ fps: 15, h: h({ allege: true }) }).lvl, 'bad');
+  assert.equal(run({ fps: 30 }).lvl, 'bad');                                  // sans allègement voulu : toujours une alerte
+});
+test('dessin allégé, fréquence d’écran inconnue (navigateur) : 25 et 30 images/s sans alerte', () => {
+  for (const fps of [25, 30]) assert.equal(run({ fps, hz: 0, h: h({ allege: true }) }).lvl, 'ok');
+});
+test('ouvrir une 2e sortie déjà allégée ne fait pas tomber la marge', () => {
+  const a = newHealth(), b = newHealth(), st = newMargin(), m = { cpu: 15, sysCpu: 20, mem: 900, cores: 8, hwDecode: true, thermal: 'nominal' }; let alerts = 0, r;
+  const one = s => { const x = h({ allege: true }); return { name: 'S', fps: 30, late: 0, dropped: 0, gpuMs: 2, workMs: 1, vids: x.vids, ref: outHealth(s, { fps: 30, h: x, hz: 60 }).ref }; };
+  for (let i = 0; i < 40; i++) { r = marginStep(st, { outs: i < 20 ? [one(a)] : [one(a), one(b)], machine: m }, 1e6 + i * 1000); if (i > 10) assert.equal(r.level, 'ok', 'seconde ' + i); if (r.alert) alerts++; }
+  assert.equal(alerts, 0);
 });
 test('ouverture de la sortie : jamais d’alerte', () => {
   const st = newHealth();
@@ -47,12 +62,19 @@ test('vraies pannes : sortie lente, écran à 30 Hz, fenêtre cachée, décodage
   assert.equal(run({ fps: 30 }).lvl, 'bad'); assert.equal(run({ fps: 48 }).lvl, 'warn');
   const r = run({ fps: 30, hz: 30 }); assert.equal(r.lvl, 'warn'); assert.match(r.why.join(), /30 Hz/);
   assert.match(run({ h: h({ hidden: true }) }).why[0], /cachée/);
-  assert.match(run({ hwDecode: false, h: h({ lost: 12 }) }).why.join(), /carte graphique/);
+  assert.match(run({ hwDecode: false, hwDecodeBest: true, h: h({ lost: 12 }) }).why.join(), /carte graphique/);
+  assert.doesNotMatch(run({ hwDecode: false, hwDecodeBest: false, h: h({ lost: 12 }) }).why.join(), /carte graphique/);      // NVIDIA : ce menu fige les vidéos
   assert.doesNotMatch(run({ fps: 30, h: h({ videos: 0, vids: [] }) }).why.join(), /Windows|logiciel/);
 });
 test('vidéo bloquée : signalée, même si la sortie tourne à 60 images/s', () => {
   const r = run({ h: h({ stuck: ['Logo'] }) }); assert.equal(r.lvl, 'bad'); assert.match(r.why[0], /bloquée.*« Logo »/);
   assert.equal(run({ h: h({ stuck: ['Logo'] }) }, 1).lvl, 'warn');
+});
+test('batterie : voyant vert sans chargeur, jaune seulement sous 20 %', () => {
+  const m = { mem: 700, memTotal: 36864, thermal: 'nominal', onBattery: true };
+  for (const battery of [100, 50, 20, undefined]) assert.deepEqual(machineHealth({ ...m, battery }), { lvl: 'ok', why: [] });
+  const r = machineHealth({ ...m, battery: 19 }); assert.equal(r.lvl, 'warn'); assert.match(r.why[0], /batterie faible \(19 %\).*chargeur/);
+  assert.equal(machineHealth({ ...m, battery: 4, onBattery: false }).lvl, 'ok'); assert.equal(lowBattery(null), false);      // en charge : rien
 });
 test('mémoire selon l’ordinateur', () => {
   const m = { mem: 8600, thermal: 'nominal', onBattery: false };

@@ -2,6 +2,8 @@
  * coupure », avec la raison en clair. Calcul pur (aucun accès à la page), essayé dans tests/health.test.js, y compris en rejouant
  * un vrai journal. Deux règles : ne rien annoncer qui ne se voie pas sur le mur, et ne jamais accuser sans preuve. */
 
+import { slowRate } from './cadence.js';
+
 export const OPENING = 5;                     // secondes ignorées à l'ouverture d'une sortie : toujours hachées
 const RANK = { ok: 0, warn: 1, bad: 2 };
 export const newHealth = () => ({ hist: [], last: [], n: 0 });
@@ -23,14 +25,16 @@ export function dropLevel(h) {
 }
 
 /** Une seconde de mesure d'une sortie → { lvl, why, ref }. st = newHealth() de cette sortie ; hz = fréquence de l'écran (0 = inconnue). */
-export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
+export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDecodeBest = false }) {
+  // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement (ref sert aussi à la marge).
+  const slow = h.allege ? Math.min(60, slowRate(hz)) : 0;
   if (h.hidden) { st.last = []; st.n = 0; return { lvl: 'warn', why: ['fenêtre cachée ou réduite : l\'ordinateur la ralentit'], ref: 60 }; }
-  if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: 60, opening: true };
+  if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: slow || 60, opening: true };
   st.hist.push(fps); if (st.hist.length > 300) st.hist.shift();
   // Fréquence attendue : celle de l'écran, jamais plus de 60 (un Mac à 120 Hz qui passe à 80 images/s reste fluide sur le mur).
   const seen = [...st.hist].sort((a, b) => a - b)[Math.floor(st.hist.length * 0.9)] || 60;
   // Fréquence inconnue (navigateur) : d'après les mesures. Connue : jamais d'après elles, sinon un PC bloqué à 30 depuis l'ouverture paraît fluide.
-  const ref = Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
+  const ref = slow || Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
   let now = 'ok';
   const up = (l, msg) => { why.push(msg); if (RANK[l] > RANK[now]) now = l; };
   if (fps < ref * 0.6) up('bad', `${fps} images/s au lieu de ${Math.round(ref)}`); else if (fps < ref * 0.85) up('warn', `${fps} images/s au lieu de ${Math.round(ref)}`);
@@ -44,23 +48,30 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
   let lvl = now === 'bad' && st.last.filter(x => x === 'bad').length < 2 ? 'warn' : now;
   if (lvl !== 'ok') {
     if (!h.videos && dl === 'ok' && !h.stuck?.length) why.push('aucune vidéo ne joue : le décodage des vidéos n\'y est pour rien');
-    else if (hwDecode === false && (dl !== 'ok' || fps < ref * 0.85)) why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
+    // Conseillé seulement sur un PC à puce Intel seule : avec une NVIDIA (Lenovo, 24/12), ce menu fige toutes les vidéos.
+    else if (hwDecode === false && hwDecodeBest && (dl !== 'ok' || fps < ref * 0.85)) why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
     if (h.heavy?.length) why.push('vidéo plus grande que du 1080p : ' + h.heavy.join(', '));
   }
   if (hz >= 20 && hz < 50) { if (lvl === 'ok') lvl = 'warn'; why.push(`écran de sortie réglé à ${Math.round(hz)} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`); }
   const fast = [...new Set((h.vids || []).filter(v => (v.rate ?? 1) > 1 && v.drop > 0 && !v.bad).map(v => `« ${v.name} » (${String(v.rate).replace('.', ',')}×)`))];
-  return { lvl, why, ref, ...(fast.length ? { info: `vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste` } : {}) };
+  const info = [...(fast.length ? [`vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste`] : []),
+    ...(h.allege ? [`dessin allégé exprès (${fps} images/s) : la puce Intel garde la place de décoder les vidéos`] : [])];
+  return { lvl, why, ref, ...(info.length ? { info: info.join(' · ') } : {}) };
 }
 
 /** Mémoire à ne pas dépasser (Mo), selon l'ordinateur : 8 Go utilisés sont graves sur un PC de 16 Go, pas sur un Mac de 36 Go. */
 export const memLimit = m => (m?.memTotal > 0 ? Math.min(12288, m.memTotal * 0.55) : 6000);
+/** Batterie à signaler : débranché ET sous 20 %. Au-dessus (ou niveau inconnu), rien : un voyant jaune « juste parce qu'on n'est pas
+ *  branché » fait peur pour rien (Mehdi, 18/12). m.battery = niveau en %. */
+export const BATTERY_LOW = 20;
+export const lowBattery = m => !!m?.onBattery && m.battery != null && m.battery < BATTERY_LOW;
 /** Santé de l'ordinateur (mesures de l'application de bureau). */
 export function machineHealth(m) {
   if (!m) return { lvl: 'ok', why: [] };
   const why = []; let lvl = 'ok';
   const up = (l, msg) => { why.push(msg); if (RANK[l] > RANK[lvl]) lvl = l; };
   if (m.thermal === 'critical') up('bad', 'ordinateur très chaud : il se bride'); else if (m.thermal === 'serious') up('warn', 'ordinateur chaud : il commence à se brider');
-  if (m.onBattery) up('warn', 'ordinateur sur batterie : il se bride pour économiser (branche le chargeur pendant le show)');
+  if (lowBattery(m)) up('warn', `batterie faible (${m.battery} %) : branche le chargeur`);
   const go = `Régie LED utilise ${(m.mem / 1024).toFixed(1).replace('.', ',')} Go de mémoire${m.memTotal ? ` sur ${Math.round(m.memTotal / 1024)}` : ''}`, max = memLimit(m);
   if (m.mem > max) up('bad', go); else if (m.mem > max * 0.7) up('warn', go);
   return { lvl, why };

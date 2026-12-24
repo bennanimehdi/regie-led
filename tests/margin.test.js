@@ -37,13 +37,15 @@ test('trop de 4K : images perdues, alerte avec la vraie cause, et la limite est 
   const ok = run([out()], pc(), 20, st, 2e6); assert.equal(ok.level, 'ok');
   assert.equal(run([out({ vids: k4(5).map(v => ({ ...v, fps: 47 })) })], pc(), 20, st, 3e6).level, 'warn');      // tout près de la limite : prévient avant
 });
-test('décodage par le processeur : moins de capacité, menu conseillé', () => {
-  const r = run([out({ vids: [1, 2, 3, 4, 5].map(i => vid({ id: 'v' + i })) })], pc({ hwDecode: false, cores: 8 }));
+test('décodage par le processeur : moins de capacité, menu conseillé seulement sur puce Intel seule', () => {
+  const go = hwDecodeBest => run([out({ vids: [1, 2, 3, 4, 5].map(i => vid({ id: 'v' + i })) })], pc({ hwDecode: false, hwDecodeBest, cores: 8 })), r = go(true);
   assert.equal(r.level, 'warn'); assert.match(r.advice, /Décoder les vidéos avec la carte graphique/);
+  const n = go(false); assert.equal(n.level, 'warn'); assert.doesNotMatch(n.advice, /carte graphique/);      // NVIDIA (Lenovo, 24/12) : ce menu y fige les vidéos
 });
 test('autres logiciels, batterie, chaleur, disque', () => {
   assert.match(run([out()], pc({ sysCpu: 94 })).cause, /autres logiciels/);
-  const b = run([out()], pc({ onBattery: true })); assert.equal(b.label, 'bonne'); assert.match(b.note, /chargeur/);      // rappelé, sans alarmer
+  assert.doesNotMatch(run([out()], pc({ cpu: 65, sysCpu: 100 })).cause, /autres logiciels/);      // HP, 18/12 : la régie prenait 65 %, les autres 35 %
+  assert.equal(run([out()], pc({ onBattery: true, battery: 60 })).note, ''); const b = run([out()], pc({ onBattery: true, battery: 15 })); assert.equal(b.label, 'bonne'); assert.match(b.note, /chargeur/);      // rappelé, sans alarmer
   assert.match(run([out()], pc({ thermal: 'serious' })).cause, /chaud/);
   assert.match(run([out({ vids: [vid({ ahead: 0.1 })] })], pc()).cause, /« Boucle ».*OneDrive/);
 });
@@ -78,9 +80,9 @@ test('même charge sur une puce inconnue : la capacité reste prudente', () => {
   assert.ok(b.pct < a.pct, `${b.pct} < ${a.pct}`); assert.match(b.main, /lecture de 4 vidéos/);
 });
 test('marge bonne : le point le plus chargé est nommé, autres logiciels compris', () => {
-  const r = run([out({ gpuMs: 1.4, vids: hd4 })], m3({ sysCpu: 24, onBattery: true }));
+  const r = run([out({ gpuMs: 1.4, vids: hd4 })], m3({ sysCpu: 24, onBattery: true, battery: 15 }));
   assert.equal(r.label, 'bonne'); assert.equal(r.cause, '');
-  assert.match(r.main, /processeur de l'ordinateur à 24 % \(la régie : 6 %, le reste : autres logiciels\), compté plus juste sur batterie/);
+  assert.match(r.main, /processeur de l'ordinateur à 24 % \(la régie : 6 %, le reste : autres logiciels\), compté plus juste car la batterie est faible/);
 });
 test('rien de chargé : aucun « point le plus chargé » inventé', () => {
   const r = run([out({ gpuMs: 0, workMs: 0, vids: [] })], pc({ cpu: 0, sysCpu: 0, mem: 0 }));

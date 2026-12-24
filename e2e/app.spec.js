@@ -27,6 +27,9 @@ test.beforeEach(async () => {
   regie = await app.firstWindow();
   regie.on('pageerror', e => pageErrors.push(e.message));
   await regie.waitForLoadState('domcontentloaded');
+  // Démarrage vraiment fini : sa dernière étape (setPrep) écrit le mode Préparation. Un essai qui le changeait avant était annulé, et la
+  // sortie restait noire (Lenovo, 24/12 : « ⚑ Problème » filmait du noir dans la suite complète, jamais seul).
+  await regie.waitForFunction(() => globalThis.localStorage.getItem('regieLed.prep') !== null, null, { timeout: 30_000 });
 });
 
 test.afterEach(async () => {
@@ -179,6 +182,19 @@ test('raccourci d’un effet : appui court = préparation, appui long = sortie, 
   // Fenêtre quittée pendant l'appui : rien ne part à la sortie.
   await key.down('F7'); await regie.evaluate(() => globalThis.dispatchEvent(new Event('blur')));
   await regie.waitForTimeout(1300); await expect(cell).not.toHaveClass(onAir); await key.up('F7');
+  expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
+});
+
+test('régie rechargée juste après un lancement : le mur est retrouvé tel quel', async () => {
+  await expect(regie.locator('#grid')).toBeVisible({ timeout: 20_000 });
+  await regie.evaluate(() => globalThis.localStorage.setItem('regieLed.prep', '0')); await regie.reload();
+  const cell = regie.locator('#grid .cell[data-clip]', { hasText: 'Plasma or' }); await expect(cell).toBeVisible({ timeout: 20_000 });
+  await regie.waitForTimeout(1000);                                                       // copie locale écrite, plus rien en attente
+  // Show enregistré d'abord : un show neuf, jamais modifié, reçoit de nouveaux identifiants à chaque chargement.
+  await regie.evaluate(async () => { const s = JSON.parse(globalThis.localStorage.getItem('regieLed.state')).show; await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s) }); });
+  // Clic et rechargement dans la même milliseconde : bien avant les 300 ms d'attente de la copie locale.
+  await Promise.all([regie.waitForEvent('load'), cell.evaluate(el => { el.click(); globalThis.setTimeout(() => globalThis.location.reload(), 20); })]);
+  await expect(cell).toHaveClass(/\bplaying\b/, { timeout: 20_000 });
   expect(pageErrors, 'erreurs JavaScript dans la régie').toEqual([]);
 });
 
