@@ -465,8 +465,9 @@ latéraux ». Une scène peut avoir jusqu'à **20 calques**.
 ## Indicateur Santé
 
 Sur un PC Windows à puce Intel (décodage par la carte graphique), une sortie peut passer d'elle-même à **30 dessins par seconde** quand
-deux vidéos jouent (ou une seule, sur plusieurs sorties), ou dès qu'une vidéo se fige : sans cela, le dessin prend la place du décodage et toutes les
-vidéos s'arrêtent (`js/cadence.js`). La Santé l'indique sans alerte ; retour à 60 dix secondes après la dernière vidéo.
+deux vidéos jouent, même le temps d'un fondu (ou une seule, sur plusieurs sorties), ou dès qu'une vidéo se fige : sans cela, le dessin prend la place du décodage et toutes les
+vidéos s'arrêtent (`js/cadence.js`). La Santé l'indique sans alerte ; retour à 60 dix secondes après la dernière vidéo. Limite connue : avec une deuxième
+sortie qui ne montre aucune vidéo (écran retour), le mur peut encore se figer sur ces PC.
 
 Pastille **« Santé »** dans la barre du haut : verte (fluide), orange (à surveiller), rouge clignotante (risque de coupure, avec un
 message). Chaque fenêtre de sortie mesure chaque seconde ses images par seconde, ses **saccades** (images affichées en retard), les

@@ -1,7 +1,7 @@
 /* Cadence de dessin des sorties : allégée seulement quand il le faut, et jamais de va-et-vient pendant une lecture. */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { Cadence, atRisk, slowRate } from '../js/cadence.js';
+import { Cadence, atRisk, lateAfter, slowRate } from '../js/cadence.js';
 
 const XE = 'ANGLE (Intel, Intel(R) Iris(R) Xe Graphics (0x00009A49) Direct3D11 vs_5_0 ps_5_0, D3D11)';
 const vid = (o = {}) => ({ id: 'a', frames: 0, playing: true, starved: false, ...o });
@@ -54,7 +54,20 @@ test('reste allégé pendant toute la lecture ; revient à 60 dix secondes aprè
   assert.equal(c.watch(69000, []), null); assert.equal(c.slow, true);
   assert.equal(c.watch(70100, []), 'plus de vidéo'); assert.equal(draws(c, 60), 60);
 });
+test('retour à 60 : encore annoncé allégé deux secondes, le temps que la moyenne remonte', () => {
+  const c = new Cadence(true); assert.equal(c.announced(0), false);
+  c.other('salle', 0); c.watch(0, [vid()]); assert.equal(c.announced(100), true);
+  c.watch(10000, []); assert.equal(c.slow, false); assert.equal(c.announced(12000), true); assert.equal(c.announced(13000), false);
+});
+test('fondu d’une vidéo à l’autre sur une seule sortie : allégé, sans revenir à 60 ensuite', () => {
+  const c = new Cadence(true); assert.equal(c.watch(0, [vid()]), null);
+  assert.equal(c.watch(100, [vid(), vid({ id: 'b' })]), 'plusieurs vidéos'); assert.equal(c.watch(20000, [vid({ id: 'b' })]), null); assert.equal(c.slow, true);
+});
+test('un seul rafraîchissement manqué compte comme une saccade, allégé ou non', () => {
+  assert.ok(50 > lateAfter(33.3, true)); assert.ok(60 > lateAfter(40, true)); assert.ok(33.3 > lateAfter(16.7, false));
+  assert.ok(33.4 < lateAfter(33.3, true)); assert.ok(41.7 < lateAfter(34.7, true));     // 144 Hz : 7 ms de plus ne se voient pas
+});
 test('rythme allégé régulier selon l’écran', () => {
-  assert.equal(slowRate(60), 30); assert.equal(slowRate(50), 25); assert.equal(slowRate(0), 30); assert.equal(slowRate(30), 30);
+  assert.equal(slowRate(60), 30); assert.equal(slowRate(50), 25); assert.equal(slowRate(0), 25); assert.equal(slowRate(30), 30);
   for (const hz of [30, 50, 60, 120, 144]) { const c = new Cadence(true); c.slow = true; assert.ok(Math.abs(draws(c, hz) - slowRate(hz)) <= 1, hz + ' Hz'); }
 });

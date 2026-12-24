@@ -8,7 +8,7 @@ import { Meter, meterCtx, meterRunning } from './meter.js';
 import { outputById } from './model.js';
 import { Witness } from './witness.js';
 import { Mirror, MIRROR_CHANNEL } from './mirror.js';
-import { Cadence, atRisk } from './cadence.js';
+import { Cadence, atRisk, lateAfter } from './cadence.js';
 
 // Quelle sortie est cette fenêtre ? output.html = la principale (LED, mapping, son) ; output.html?out=<id> = une sortie secondaire
 // (retour conférenciers, autre salle…) : toute la composition ou une zone en plein cadre, sans ses calques masqués, sans son.
@@ -155,8 +155,8 @@ function healthSample() {
     if (!v.paused && v.readyState >= 2) { videos++; if (v.videoWidth * v.videoHeight > 3000000) heavy.push(`${e.src.clip?.name || 'vidéo'} (${v.videoWidth}×${v.videoHeight})`); }
   }
   hl.frames = frames;
-  return { late: d.filter(x => x > Math.max(28, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
-    ...(cadence.slow ? { allege: true } : {}), dropped, lost, stuck: stuck.slice(0, 4), videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
+  return { late: d.filter(x => x > lateAfter(med, cadence.slow)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
+    ...(cadence.announced(now) ? { allege: true } : {}), dropped, lost, stuck: stuck.slice(0, 4), videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
 }
 function loop(ts) {
   requestAnimationFrame(loop);

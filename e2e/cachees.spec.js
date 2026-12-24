@@ -54,14 +54,17 @@ const etat = () => out.evaluate(() => { const e = globalThis.__eng; return e.lay
 /** Couleur au milieu de chacune des quatre bandes du mur. */
 const mur = () => out.evaluate(() => { const e = globalThis.__eng, gl = e.gl, d = new Uint8Array(4); e.frame(); gl.bindFramebuffer(gl.FRAMEBUFFER, e.compT.fbo); const r = [0.12, 0.37, 0.62, 0.87].map(x => { gl.readPixels(Math.round(e.cw * x), e.ch >> 1, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, d); return [...d.slice(0, 3)].map(v => (v > 128 ? 1 : 0)).join(''); }); gl.bindFramebuffer(gl.FRAMEBUFFER, null); return r.join(' '); });
 const until = (f, v) => expect.poll(f, { timeout: 20_000 }).toBe(v);
+/** Après un changement de colonne : la nouvelle image arrive, PUIS les lectures sont les bonnes, et l'image est toujours la bonne. Attendre
+ *  seulement les lectures ne suffit pas : l'ancienne colonne a le même état, et le mur était lu avant d'avoir changé (HP, 24/12). */
+const arrive = async (image, lectures) => { await until(mur, image); await until(etat, lectures); expect(await mur()).toBe(image); };
 
 test('six vidéos dont deux derrière quatre zones : quatre lectures, même mur, retour calé @critical', async () => {
   await start(); await column(0);
   await until(etat, 'ccJJJJ'); expect(await mur()).toBe('001 110 101 011');
   await out.waitForTimeout(3500); expect(await etat()).toBe('ccJJJJ');                         // la surveillance de la sortie ne les relance pas
-  await column(1); await until(etat, 'ccJJJJ'); expect(await mur()).toBe('110 101 011 100');
+  await column(1); await arrive('110 101 011 100', 'ccJJJJ');
   for (const c of [0, 1, 0, 1, 0]) { await column(c); await out.waitForTimeout(250); }          // changements rapides, comme à 20h29
-  await until(etat, 'ccJJJJ'); expect(await mur()).toBe('001 110 101 011');
+  await arrive('001 110 101 011', 'ccJJJJ');
   // Une zone s'arrête : les vidéos de derrière repartent, au bon endroit (calées sur leur lancement).
   await out.evaluate(() => { const e = globalThis.__eng, l = e.layers()[2]; const L = { ...e.live, layers: { ...e.live.layers, [l.id]: { clipId: null, t0: Date.now() } } }; e.setState(e.show, L); });
   await until(etat, 'cJ-JJJ'); await until(() => mur(), '010 110 101 011');

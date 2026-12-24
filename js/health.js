@@ -26,14 +26,15 @@ export function dropLevel(h) {
 
 /** Une seconde de mesure d'une sortie → { lvl, why, ref }. st = newHealth() de cette sortie ; hz = fréquence de l'écran (0 = inconnue). */
 export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
+  // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement (ref sert aussi à la marge).
+  const slow = h.allege ? Math.min(60, slowRate(hz)) : 0;
   if (h.hidden) { st.last = []; st.n = 0; return { lvl: 'warn', why: ['fenêtre cachée ou réduite : l\'ordinateur la ralentit'], ref: 60 }; }
-  if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: 60, opening: true };
+  if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: slow || 60, opening: true };
   st.hist.push(fps); if (st.hist.length > 300) st.hist.shift();
   // Fréquence attendue : celle de l'écran, jamais plus de 60 (un Mac à 120 Hz qui passe à 80 images/s reste fluide sur le mur).
   const seen = [...st.hist].sort((a, b) => a - b)[Math.floor(st.hist.length * 0.9)] || 60;
   // Fréquence inconnue (navigateur) : d'après les mesures. Connue : jamais d'après elles, sinon un PC bloqué à 30 depuis l'ouverture paraît fluide.
-  // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement.
-  const ref = h.allege ? Math.min(60, slowRate(hz)) : Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
+  const ref = slow || Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
   let now = 'ok';
   const up = (l, msg) => { why.push(msg); if (RANK[l] > RANK[now]) now = l; };
   if (fps < ref * 0.6) up('bad', `${fps} images/s au lieu de ${Math.round(ref)}`); else if (fps < ref * 0.85) up('warn', `${fps} images/s au lieu de ${Math.round(ref)}`);
@@ -53,7 +54,7 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
   if (hz >= 20 && hz < 50) { if (lvl === 'ok') lvl = 'warn'; why.push(`écran de sortie réglé à ${Math.round(hz)} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`); }
   const fast = [...new Set((h.vids || []).filter(v => (v.rate ?? 1) > 1 && v.drop > 0 && !v.bad).map(v => `« ${v.name} » (${String(v.rate).replace('.', ',')}×)`))];
   const info = [...(fast.length ? [`vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste`] : []),
-    ...(h.allege ? [`dessin à ${Math.round(ref)} images/s, exprès : la puce Intel garde la place de décoder les vidéos`] : [])];
+    ...(h.allege ? [`dessin allégé exprès (${fps} images/s) : la puce Intel garde la place de décoder les vidéos`] : [])];
   return { lvl, why, ref, ...(info.length ? { info: info.join(' · ') } : {}) };
 }
 

@@ -21,6 +21,15 @@ test('dessin allégé exprès (puce Intel) : 30 images/s à 60 Hz et 25 à 50 Hz
   assert.equal(run({ fps: 15, h: h({ allege: true }) }).lvl, 'bad');
   assert.equal(run({ fps: 30 }).lvl, 'bad');                                  // sans allègement voulu : toujours une alerte
 });
+test('dessin allégé, fréquence d’écran inconnue (navigateur) : 25 et 30 images/s sans alerte', () => {
+  for (const fps of [25, 30]) assert.equal(run({ fps, hz: 0, h: h({ allege: true }) }).lvl, 'ok');
+});
+test('ouvrir une 2e sortie déjà allégée ne fait pas tomber la marge', () => {
+  const a = newHealth(), b = newHealth(), st = newMargin(), m = { cpu: 15, sysCpu: 20, mem: 900, cores: 8, hwDecode: true, thermal: 'nominal' }; let alerts = 0, r;
+  const one = s => { const x = h({ allege: true }); return { name: 'S', fps: 30, late: 0, dropped: 0, gpuMs: 2, workMs: 1, vids: x.vids, ref: outHealth(s, { fps: 30, h: x, hz: 60 }).ref }; };
+  for (let i = 0; i < 40; i++) { r = marginStep(st, { outs: i < 20 ? [one(a)] : [one(a), one(b)], machine: m }, 1e6 + i * 1000); if (i > 10) assert.equal(r.level, 'ok', 'seconde ' + i); if (r.alert) alerts++; }
+  assert.equal(alerts, 0);
+});
 test('ouverture de la sortie : jamais d’alerte', () => {
   const st = newHealth();
   for (let i = 0; i < 5; i++) assert.equal(outHealth(st, { fps: i * 10, h: h({ late: 6 }), hz: 60 }).lvl, 'ok');

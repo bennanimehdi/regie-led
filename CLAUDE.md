@@ -218,4 +218,12 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   ni le pilote, ni le vumètre, ni le miroir. `js/cadence.js` dessine les sorties à 30 sur ces PC seulement, dès deux vidéos (ou deux sorties). Règles : regarder les
   images de chaque VIDÉO, jamais seulement celles de la fenêtre ; répéter chaque mesure (le gel est irrégulier, un essai réussi ne prouve rien) ;
   comparer à une page nue avec le même nombre de FENÊTRES ; vérifier le décodeur réel (CDP `Media`, `kVideoDecoderName`) : OpenGL « réglait » le gel en
-  passant au processeur. Limite mesurée : six 1080p sur deux sorties restent trop lourdes (4 à 7 i/s). `npm run gates` sous Windows demande Python.
+  passant au processeur. Limites mesurées, non réglées :
+  (1) une 2e sortie SANS vidéo (retour) continue à 60 et refige le mur (1 à 21 i/s), chaque sortie ne regardant que ses propres vidéos ; (2) colonne
+  de six vidéos : arrêts au lancement, une fois 45 s à 5–11 i/s même à 30 dessins ; (3) six 1080p d'essai sur deux sorties : 4 à 7 i/s. `npm run gates` sous Windows demande Python.
+- **2026-12-24 — Test qui lisait le mur trop tôt.** Deux colonnes ont le même état de lecture (« ccJJJJ ») : attendre cet état ne prouve pas que la colonne
+  a changé. Règle : attendre d'abord ce qui distingue le nouveau du vieux (l'image), puis vérifier tout le reste. Essais de quelques secondes = trop
+  optimistes : le pire gel n'est apparu qu'en mesurant 45 s par colonne pendant 10 min.
+- **2026-12-24 — Changer un rythme = revoir tout ce qui le juge.** La relecture a trouvé quatre fausses mesures après le passage à 30 : ouverture d'une 2e
+  sortie (« Marge épuisée »), retour à 60, saccades non comptées, fréquence inconnue. Règle : pour un nouveau rythme, essayer aussi les changements
+  (ouverture, passage, retour) dans la Santé **et** la marge, pas seulement le régime établi.
