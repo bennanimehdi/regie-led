@@ -213,3 +213,9 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   après `play()` donne une `AbortError` : ce n'est pas un son bloqué par le navigateur.
 - **2026-12-18 — Voyant jaune « juste parce qu'on n'est pas branché ».** Mehdi : un voyant qui n'est pas vert fait peur. Règle : le voyant ne passe
   au jaune que s'il y a quelque chose à faire maintenant ; une simple information s'affiche en gris. Batterie : seulement sous 20 % (`lowBattery`).
+- **2026-12-24 — HP : vidéos figées, « 60 i/s » partout.** Puce Intel + Windows + décodage par la carte graphique : plusieurs fenêtres qui dessinent
+  60 fois par seconde occupent toute la file de la puce, le décodeur n'a plus son tour (vidéos à 0 i/s, données pourtant chargées). Ni Electron (43 à 46),
+  ni le pilote, ni le vumètre, ni le miroir. `js/cadence.js` dessine les sorties à 30 sur ces PC seulement, dès deux vidéos (ou deux sorties). Règles : regarder les
+  images de chaque VIDÉO, jamais seulement celles de la fenêtre ; répéter chaque mesure (le gel est irrégulier, un essai réussi ne prouve rien) ;
+  comparer à une page nue avec le même nombre de FENÊTRES ; vérifier le décodeur réel (CDP `Media`, `kVideoDecoderName`) : OpenGL « réglait » le gel en
+  passant au processeur. Limite mesurée : six 1080p sur deux sorties restent trop lourdes (4 à 7 i/s). `npm run gates` sous Windows demande Python.

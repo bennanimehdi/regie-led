@@ -15,6 +15,12 @@ test('tout va bien : 60 Hz, 120 Hz qui descend à 80 images/s, vidéo 4K fluide'
   assert.equal(run({ hz: 120, fps: 80 }).lvl, 'ok');
   assert.deepEqual(run({ h: h({ heavy: ['Fond (3840×2160)'] }) }).why, []);
 });
+test('dessin allégé exprès (puce Intel) : 30 images/s à 60 Hz et 25 à 50 Hz sont normales, un vrai ralentissement alerte encore', () => {
+  const r = run({ fps: 30, h: h({ allege: true }) }); assert.equal(r.lvl, 'ok'); assert.equal(r.ref, 30); assert.match(r.info, /puce Intel/);
+  assert.equal(run({ fps: 25, hz: 50, h: h({ allege: true }) }).lvl, 'ok');
+  assert.equal(run({ fps: 15, h: h({ allege: true }) }).lvl, 'bad');
+  assert.equal(run({ fps: 30 }).lvl, 'bad');                                  // sans allègement voulu : toujours une alerte
+});
 test('ouverture de la sortie : jamais d’alerte', () => {
   const st = newHealth();
   for (let i = 0; i < 5; i++) assert.equal(outHealth(st, { fps: i * 10, h: h({ late: 6 }), hz: 60 }).lvl, 'ok');

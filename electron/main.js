@@ -363,7 +363,7 @@ const ctx = {
 };
 function refreshMenu() { Menu.setApplicationMenu(buildMenu(ctx)); }
 
-ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged, dataDir, mediaDir }; });
+ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged, dataDir, mediaDir, hwDecode: hwDecodeNow }; });
 ipcMain.on('regie:restart-update', () => updater?.restart());
 /** Photo de la fenêtre de la régie (bouton « ⚑ Problème ») : exactement ce que l'opérateur a devant lui. */
 ipcMain.handle('regie:capture', async () => {

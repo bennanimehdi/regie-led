@@ -2,6 +2,8 @@
  * coupure », avec la raison en clair. Calcul pur (aucun accès à la page), essayé dans tests/health.test.js, y compris en rejouant
  * un vrai journal. Deux règles : ne rien annoncer qui ne se voie pas sur le mur, et ne jamais accuser sans preuve. */
 
+import { slowRate } from './cadence.js';
+
 export const OPENING = 5;                     // secondes ignorées à l'ouverture d'une sortie : toujours hachées
 const RANK = { ok: 0, warn: 1, bad: 2 };
 export const newHealth = () => ({ hist: [], last: [], n: 0 });
@@ -30,7 +32,8 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
   // Fréquence attendue : celle de l'écran, jamais plus de 60 (un Mac à 120 Hz qui passe à 80 images/s reste fluide sur le mur).
   const seen = [...st.hist].sort((a, b) => a - b)[Math.floor(st.hist.length * 0.9)] || 60;
   // Fréquence inconnue (navigateur) : d'après les mesures. Connue : jamais d'après elles, sinon un PC bloqué à 30 depuis l'ouverture paraît fluide.
-  const ref = Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
+  // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement.
+  const ref = h.allege ? Math.min(60, slowRate(hz)) : Math.min(60, hz >= 20 ? hz : Math.max(30, seen)), why = [];
   let now = 'ok';
   const up = (l, msg) => { why.push(msg); if (RANK[l] > RANK[now]) now = l; };
   if (fps < ref * 0.6) up('bad', `${fps} images/s au lieu de ${Math.round(ref)}`); else if (fps < ref * 0.85) up('warn', `${fps} images/s au lieu de ${Math.round(ref)}`);
@@ -49,7 +52,9 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true }) {
   }
   if (hz >= 20 && hz < 50) { if (lvl === 'ok') lvl = 'warn'; why.push(`écran de sortie réglé à ${Math.round(hz)} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`); }
   const fast = [...new Set((h.vids || []).filter(v => (v.rate ?? 1) > 1 && v.drop > 0 && !v.bad).map(v => `« ${v.name} » (${String(v.rate).replace('.', ',')}×)`))];
-  return { lvl, why, ref, ...(fast.length ? { info: `vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste` } : {}) };
+  const info = [...(fast.length ? [`vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste`] : []),
+    ...(h.allege ? [`dessin à ${Math.round(ref)} images/s, exprès : la puce Intel garde la place de décoder les vidéos`] : [])];
+  return { lvl, why, ref, ...(info.length ? { info: info.join(' · ') } : {}) };
 }
 
 /** Mémoire à ne pas dépasser (Mo), selon l'ordinateur : 8 Go utilisés sont graves sur un PC de 16 Go, pas sur un Mac de 36 Go. */

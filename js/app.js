@@ -2977,7 +2977,7 @@ function jrSample() {
     const inf = o.id === 'main' ? outInfo : outInfos[o.id];
     if (!outIsOpen(o.id) || !inf) continue;
     const h = inf.health || {};
-    outs[o.name || o.id] = { fps: inf.fps, late: h.late, drop: h.dropped, perdues: h.lost, ...(h.stuck?.length ? { bloquees: h.stuck } : {}), max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${(v.rate ?? 1) !== 1 ? ' vitesse ' + v.rate : ''}${v.drop ? ' perd ' + v.drop : ''}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
+    outs[o.name || o.id] = { fps: inf.fps, ...(h.allege ? { allege: true } : {}), late: h.late, drop: h.dropped, perdues: h.lost, ...(h.stuck?.length ? { bloquees: h.stuck } : {}), max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${(v.rate ?? 1) !== 1 ? ' vitesse ' + v.rate : ''}${v.drop ? ' perd ' + v.drop : ''}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
   }
   const m = machine ? { cpu: machine.cpu, sysCpu: machine.sysCpu, gpuCpu: machine.gpuCpu, mem: machine.mem, chaleur: machine.thermal, ...(machine.onBattery != null ? { surBatterie: machine.onBattery } : {}), ...(machine.hwDecode != null ? { decodage: machine.hwDecode ? 'gpu' : 'cpu' } : {}), ...(machine.outHz ? { hz: machine.outHz } : {}) } : {};
   const b = jr.battery ? { batt: Math.round(jr.battery.level * 100), secteur: jr.battery.charging } : {};

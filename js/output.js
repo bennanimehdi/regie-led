@@ -8,6 +8,7 @@ import { Meter, meterCtx, meterRunning } from './meter.js';
 import { outputById } from './model.js';
 import { Witness } from './witness.js';
 import { Mirror, MIRROR_CHANNEL } from './mirror.js';
+import { Cadence, atRisk } from './cadence.js';
 
 // Quelle sortie est cette fenêtre ? output.html = la principale (LED, mapping, son) ; output.html?out=<id> = une sortie secondaire
 // (retour conférenciers, autre salle…) : toute la composition ou une zone en plein cadre, sans ses calques masqués, sans son.
@@ -25,6 +26,8 @@ const evq = [];
 eng.note = m => { if (evq.length < 60) evq.push([Date.now(), m]); };
 
 const bc = new BroadcastChannel('regie-led');
+/* Cadence de dessin (cadence.js) : allégée seulement sur un PC à puce Intel dont les vidéos se figeraient. */
+const cadence = new Cadence(atRisk((() => { try { const x = eng.gl.getExtension('WEBGL_debug_renderer_info'); return x ? eng.gl.getParameter(x.UNMASKED_RENDERER_WEBGL) : ''; } catch { return ''; } })(), window.regieDesktop));
 let state = null;
 const me = () => (state ? outputById(state.show, outId) : null);
 /** La sortie son choisie dans les Réglages existe-t-elle encore ? Sinon le son passe sur la sortie par défaut, et revient dessus dès
@@ -56,6 +59,8 @@ bc.onmessage = e => {
   const m = e.data;
   if (m.t === 'state') apply(m);
   else if (m.t === 'audio') eng.audio = m.v;
+  else if (m.t === 'status' && m.out && m.out !== outId) cadence.other(m.out, performance.now());
+  else if (m.t === 'bye' && m.out) cadence.other(m.out, null);
   else if (m.t === 'probleme') report(m);
   else if (m.t === 'reload') location.reload();          // la régie a un code plus récent que cette fenêtre
   else if (m.t === 'close' && m.out === outId && !isMain) window.close();   // cette sortie vient d'être supprimée dans la régie
@@ -151,10 +156,11 @@ function healthSample() {
   }
   hl.frames = frames;
   return { late: d.filter(x => x > Math.max(28, med * 1.7)).length, maxMs: Math.round(sorted.at(-1) || 0), frameMs: Math.round(med * 10) / 10,
-    dropped, lost, stuck: stuck.slice(0, 4), videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
+    ...(cadence.slow ? { allege: true } : {}), dropped, lost, stuck: stuck.slice(0, 4), videos, vids, workMs: p90(hl.work.splice(0)), gpuMs: p90(gpuT.ms.splice(0)), heavy: heavy.slice(0, 4), heap: Math.round((performance.memory?.usedJSHeapSize || 0) / 1048576), hidden: document.visibilityState !== 'visible' };
 }
 function loop(ts) {
   requestAnimationFrame(loop);
+  if (!cadence.due(Number.isFinite(ts) ? ts : performance.now())) return;         // l'écran garde l'image précédente
   // Heure de l'image donnée par le navigateur (calée sur le rafraîchissement de l'écran), pas l'heure où ce code tourne : sur le
   // HP, un PC occupé décalait l'appel de quelques ms et comptait « 15 saccades/s » à 60 i/s, image la plus lente 29 ms (rien de visible).
   const tnow = Number.isFinite(ts) ? ts : performance.now(); if (hl.last) hl.d.push(tnow - hl.last); hl.last = tnow;
@@ -181,6 +187,15 @@ function draw() {
   if (zone) eng.present('zone', w, h, { zone, fit: true }); else eng.present('comp', w, h, { fit: true });
 }
 requestAnimationFrame(loop);
+if (cadence.risk) setInterval(() => {
+  const why = cadence.watch(performance.now(), [...eng.sources].filter(([, e]) => e.src.v && !e.src.stream && !e.src.idle).map(([id, e]) => {
+    const v = e.src.v, playing = !v.paused && !v.ended && !v.error;
+    return { id, playing, frames: v.getVideoPlaybackQuality?.().totalVideoFrames || 0, starved: playing && !v.seeking && v.readyState < 3 && +bufferedAhead(v) >= 1 };
+  }));
+  if (!why) return;
+  hl.d.length = 0; hl.last = 0;                                               // le changement de rythme n'est pas une saccade
+  evq.push([Date.now(), `dessin ${cadence.slow ? 'allégé à 30 images/s' : 'de nouveau à chaque image'} (${why})`]);
+}, 100);
 
 setInterval(() => bc.postMessage({
   t: 'status', out: outId, w: Math.round(innerWidth * devicePixelRatio), h: Math.round(innerHeight * devicePixelRatio), health: healthSample(), ev: evq.splice(0),
