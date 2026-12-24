@@ -234,3 +234,6 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
   un essai avec un profil neuf ne le voit pas.
 - **2026-12-24 — Essai qui agit avant la fin du démarrage.** `#grid` est visible avant `setPrep` : le mode direct posé par l'essai était écrasé et la sortie
   filmait du noir. Règle : en e2e, attendre la fin de `boot()` (`regieLed.prep` écrit), ou poser les réglages par `addInitScript`.
+- **2026-12-24 — Un essai « capricieux » cachait un vrai défaut.** « Accès rapide » échouait 1 à 2 fois sur 3 sur le Lenovo avec la télé, puis passait avec une version
+  qui n'y changeait rien : c'était de la chance. Cause : la copie locale de la sortie n'est écrite que 300 ms après un lancement ; régie rechargée avant, le
+  mur était oublié (`pagehide` l'écrit maintenant). Règle : un essai qui repasse sans raison n'est pas réparé ; lire la ligne exacte et forcer le cas.

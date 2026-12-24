@@ -76,11 +76,15 @@ function commit(save = true) {
 function push() {
   pushQueued = false;
   bc.postMessage({ t: 'state', show, live, opt: optMap });
-  clearTimeout(lsT);
-  lsT = setTimeout(() => {
-    try { localStorage.setItem('regieLed.state', JSON.stringify({ show, live, opt: optMap })); } catch { /* stockage plein : sans gravité */ }
-  }, 300);
+  clearTimeout(lsT); lsT = setTimeout(keepState, 300);
 }
+/** Copie locale du show et de ce qui est à la sortie, relue au prochain chargement de la régie. */
+function keepState() {
+  clearTimeout(lsT); lsT = null;
+  try { localStorage.setItem('regieLed.state', JSON.stringify({ show, live, opt: optMap })); } catch { /* stockage plein : sans gravité */ }
+}
+// Régie rechargée ou fermée moins de 300 ms après un lancement : sans cela, elle oubliait ce qui était sur le mur (Lenovo, 24/12).
+addEventListener('pagehide', () => { if (lsT) keepState(); });
 /** Show pas chargé depuis le serveur (lecture impossible) et aucune copie locale : on n'enregistre RIEN, pour ne jamais écraser le
  *  vrai show par un show vide. Levé dès qu'un enregistrement d'un show chargé correctement est possible (rechargement de la régie). */
 let saveBlocked = false;
