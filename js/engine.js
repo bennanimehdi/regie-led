@@ -921,7 +921,7 @@ export class Engine {
     const refresh = (e, tw, th) => { gl.disable(gl.SCISSOR_TEST); e.src.update(now, env, tw, th); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.disable(gl.BLEND); gl.enable(gl.SCISSOR_TEST); };
     const ready = (x, clipObj, clip) => {
       const e = clipObj ? clipObj.e : this.sourceOf(x, clip, now);
-      if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; if (!clipObj) e.src.pausedAt = pick.mainPaused; refresh(e, w, h); }
+      if (e && e.stamp !== this.stamp) { e.stamp = this.stamp; if (!clipObj) { e.src.pausedAt = pick.mainPaused; e.src.covered = false; } refresh(e, w, h); }   // plein écran ici : jamais « cachée »
       return e?.src.ready && e.src.w ? e : null;
     };
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);

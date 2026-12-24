@@ -237,3 +237,6 @@ WhatsApp. Lire d'abord la ligne `ordinateur` (GPU, `gpuStatus.video_decode`, éc
 - **2026-12-24 — Un essai « capricieux » cachait un vrai défaut.** « Accès rapide » échouait 1 à 2 fois sur 3 sur le Lenovo avec la télé, puis passait avec une version
   qui n'y changeait rien : c'était de la chance. Cause : la copie locale de la sortie n'est écrite que 300 ms après un lancement ; régie rechargée avant, le
   mur était oublié (`pagehide` l'écrit maintenant). Règle : un essai qui repasse sans raison n'est pas réparé ; lire la ligne exacte et forcer le cas.
+- **2026-12-24 — Vidéo figée sur l'écran retour.** Trouvé par la relecture : une sortie passée en « Retour » gardait la marque « cachée » posée par l'ancien mode.
+  Règle : un état posé par un mode d'affichage (`covered`) se remet à zéro dans TOUS les chemins qui dessinent la source (`frame` et `presentRetour`), et on
+  essaie le changement de mode sortie ouverte, pas seulement l'ouverture dans chaque mode.

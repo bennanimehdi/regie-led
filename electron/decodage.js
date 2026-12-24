@@ -14,5 +14,6 @@ export function forgetOldChoice(settings, vendors) {
   if (typeof settings.hwDecode !== 'boolean' || settings.hwDecodeRevu || !vendors?.length) return null;
   settings.gpuVendors = vendors; settings.hwDecodeRevu = true;
   const old = settings.hwDecode; if (old === autoHwDecode(vendors)) return null;
+  if (old && !vendors.includes(GPU_NVIDIA)) return null;                      // AMD : gel jamais constaté, le choix fait à la main est respecté
   delete settings.hwDecode; return old;
 }

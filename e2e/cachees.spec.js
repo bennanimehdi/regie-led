@@ -35,15 +35,16 @@ test.afterEach(async () => {
   fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
 });
 /** Colonne 1 : les six vidéos ; colonne 2 : les mêmes, décalées (changement de scène) ; colonne 3 : calque du fond seul. */
-const start = async (back = 'v0') => {
-  await regie.evaluate(async back => {
+const start = async (back = 'v0', salle = false) => {
+  await regie.evaluate(async ([back, salle]) => {
     const M = await import('/js/model.js'), s = M.defaultShow(); s.comp = { w: 1026, h: 641 }; s.output = { w: 1280, h: 720 }; s.clips = {}; s.cells = {}; s.cols = 3;
     s.slices = [0, 256, 513, 770].map((x, i) => { const z = M.newSlice(s, 'Z' + i); z.src = { x, y: 0, w: 256, h: 641, rot: 0 }; return z; });
     s.layers = Array.from({ length: 6 }, (_, i) => ({ ...M.newLayer('C' + i), fade: 0.3, ...(i > 1 ? { zone: s.slices[i - 2].id } : {}) }));
     s.layers.forEach((l, i) => { s.cells[l.id] = [i, (i + 1) % 6, i ? null : 0].map(v => { if (v == null) return null; const src = v ? 'v' + v : back, c = M.newClip('video', { name: src, src: `/media/${src}.mp4`, fit: 'cover' }); s.clips[c.id] = c; return c.id; }); });
     Object.assign(s.scenes[0], { layers: s.layers, cells: s.cells, cols: 3 }); s.scenes.length = 1; s.sceneId = s.scenes[0].id;
+    if (salle) { s.outputs.push({ ...M.newOutput(s, 'Salle'), id: 'salle', mode: 'comp' }); s.clips[s.cells[s.layers[1].id][0]].retour = true; }
     await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(M.normalizeShow(s)) }); globalThis.localStorage.clear();
-  }, back);
+  }, [back, salle]);
   await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
   [out] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.locator('#open-out').click()]);
   out.on('pageerror', e => errors.push('sortie : ' + e.message)); await out.waitForFunction(() => globalThis.__eng?.show);
@@ -72,6 +73,20 @@ test('six vidéos dont deux derrière quatre zones : quatre lectures, même mur,
   const ecart = await out.evaluate(() => { const e = globalThis.__eng, s = e.sources.get(e.rt[e.layers()[1].id].cur.sid).src, d = s.v.duration, t = ((Date.now() - s.t0) / 1000) % d, x = Math.abs(t - s.v.currentTime); return Math.min(x, d - x); });
   expect(ecart).toBeLessThan(0.6);
   await column(2); await until(() => mur(), '100 100 100 100');
+  expect(errors).toEqual([]);
+});
+
+test('sortie passée en « Retour » pendant que sa vidéo R est cachée : elle repart, elle ne reste pas figée', async () => {
+  await start('v0', true); await column(0); await until(etat, 'ccJJJJ');
+  const [salle] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(() => { globalThis.open('output.html?out=salle'); })]);
+  salle.on('pageerror', e => errors.push('salle : ' + e.message)); await salle.waitForFunction(() => globalThis.__eng?.show);
+  const lit = () => salle.evaluate(() => { const e = globalThis.__eng, s = e.sources.get(e.rt[e.layers()[1].id]?.cur?.sid)?.src; return !s?.ready ? '?' : s.v.paused ? 'arrêtée' : 'joue'; });
+  await until(lit, 'arrêtée');
+  await regie.locator('[data-tab="outputs"]').first().click();
+  await regie.locator('select:has(option[value="retour"])').last().selectOption('retour');
+  await salle.waitForFunction(() => globalThis.__eng.only?.retour); await until(lit, 'joue');
+  const t = () => salle.evaluate(() => { const e = globalThis.__eng; return e.sources.get(e.rt[e.layers()[1].id].cur.sid).src.v.currentTime; });
+  const t0 = await t(); await salle.waitForTimeout(500); expect(await t()).not.toBe(t0);
   expect(errors).toEqual([]);
 });
 

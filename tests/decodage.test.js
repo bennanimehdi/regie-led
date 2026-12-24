@@ -15,6 +15,9 @@ test('ancien choix contraire à l’automatique : oublié une seule fois (Lenovo
     assert.equal(forgetOldChoice(s, v), null); assert.equal(s.hwDecode, hwDecode);
   }
 });
+test('carte AMD seule : le choix « carte graphique » fait à la main est gardé', () => {
+  const s = { hwDecode: true }; assert.equal(forgetOldChoice(s, [GPU_AMD]), null); assert.equal(s.hwDecode, true);
+});
 test('choix déjà bon, absent, ou cartes illisibles : rien n’est effacé', () => {
   const bon = { hwDecode: false }; assert.equal(forgetOldChoice(bon, [GPU_NVIDIA]), null); assert.equal(bon.hwDecode, false);
   const auto = {}; assert.equal(forgetOldChoice(auto, [GPU_NVIDIA]), null); assert.deepEqual(auto, {});
