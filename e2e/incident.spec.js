@@ -52,6 +52,22 @@ const avance = () => out.evaluate(async () => { const v = [...globalThis.__eng.s
 const tuer = () => app.evaluate(({ app }) => { process.kill(app.getAppMetrics().find(m => m.type === 'GPU').pid); });
 const reconstruit = n => expect.poll(() => out.evaluate(() => (globalThis.__eng.lost ? -1 : globalThis.__eng.rebuilt || 0)), { timeout: 20_000 }).toBeGreaterThanOrEqual(n);
 
+test('deux arrêts du moteur graphique à 8 s d’écart : la régie ne se recharge pas pour rien', async () => {
+  // La régie se recharge si la carte n'est pas rendue en 8 s. Le délai du premier arrêt, déjà réparé, tombait pendant le deuxième.
+  await regie.addInitScript(() => { const P = globalThis.HTMLCanvasElement.prototype, g = P.getContext; P.getContext = function (type, ...a) { const c = g.call(this, type, ...a); if (type === 'webgl2') globalThis.__gl ||= c; return c; }; });
+  await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible(); await regie.waitForFunction(() => globalThis.__gl);
+  await regie.evaluate(() => { globalThis.__marque = 1; });
+  await column(0); await expect.poll(mur, { timeout: 20_000 }).toBe('100 010');
+  // Arrêt simulé sur la page (WEBGL_lose_context) : instants exacts, quelle que soit la vitesse de l'ordinateur.
+  const etat = await regie.evaluate(async () => {
+    const gl = globalThis.__gl, x = gl.getExtension('WEBGL_lose_context'), pause = ms => new Promise(r => setTimeout(r, ms));
+    x.loseContext(); await pause(500); x.restoreContext(); await pause(7000); x.loseContext(); await pause(1500); const perdu = gl.isContextLost(); x.restoreContext(); await pause(1500); return perdu;
+  }).catch(e => e.message);
+  expect(etat, 'encore arrêté au moment où le premier délai se termine').toBe(true);
+  expect(await regie.evaluate(() => globalThis.__marque), 'régie non rechargée').toBe(1);
+  expect(errors).toEqual([]);
+});
+
 test('moteur graphique arrêté quatre fois : le mur revient seul, sans recharger ni rouvrir @critical', async () => {
   test.setTimeout(120_000);
   for (const w of [regie, out]) await w.evaluate(() => { globalThis.__marque = 1; });

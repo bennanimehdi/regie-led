@@ -4806,12 +4806,13 @@ async function boot() {
     cadence = new Cadence(previewRisk(rendererOf(eng.gl), window.regieDesktop), { previews: true });
     // Carte graphique jamais rendue à la régie : aperçus noirs et conducteur sans suite. Elle se recharge (le mur continue), sauf si elle fournit une
     // fenêtre capturée, qui disparaîtrait du mur.
-    eng.canvas.addEventListener('webglcontextlost', () => setTimeout(() => {
-      if (!eng.lost) return;
+    let losses = 0;                                          // le délai d'un arrêt déjà réparé ne juge pas l'arrêt suivant
+    eng.canvas.addEventListener('webglcontextlost', () => { const n = ++losses; setTimeout(() => {
+      if (!eng.lost || n !== losses) return;
       const capture = Object.values(window.__ledStreams || {}).some(s => s?.active), last = +sessionStorage.getItem('relanceRegie') || 0;
       if (capture || Date.now() - last < 60000) { toast('Les aperçus se sont arrêtés (carte graphique). Le mur continue ; recharge la régie dès que possible.', 'err'); return; }
       sessionStorage.setItem('relanceRegie', Date.now()); location.reload();
-    }, 8000));
+    }, 8000); });
     eng.onEnded = clipId => { if (live.cue >= 0 && Object.values(live.layers).some(L => L.clipId === clipId)) nextCue(clipId); };
   } catch (e) { toast(e.message, 'err'); }
   mapping = initMapping({
