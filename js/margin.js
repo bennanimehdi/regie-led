@@ -25,7 +25,7 @@ export function newMargin() { return { hist: [], load: 0, level: 'ok', since: 0,
 /** Charges d'une seconde. s = { outs: [{ name, fps, ref, late, dropped, gpuMs, workMs, hidden, vids: [{ id, name, w, h, fps, ahead }] }], machine } */
 export function loadsOf(s, st = {}) {
   const m = s.machine || {}, outs = s.outs.filter(o => !o.hidden), vids = outs.flatMap(o => o.vids || []);
-  const budget = o => 1000 / Math.min(60, Math.max(24, o.ref || 60));
+  const budget = o => 1000 / Math.min(60, Math.max(12, o.ref || 60));
   const px = vids.reduce((a, v) => a + v.w * v.h * (v.fps || 0), 0);
   const cpuDec = m.hwDecode === false, cap = st.limit || Math.max(cpuDec ? Math.max(2, m.cores || 4) * DECODE_PER_CORE : decodeHw(m), (st.best || 0) / 0.6);
   return {

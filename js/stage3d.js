@@ -150,6 +150,7 @@ export function initStage3d(ctx) {
   function initGL() {
     const cv = $('#s3-canvas');
     gl = cv.getContext('webgl2', { antialias: true, depth: true, preserveDrawingBuffer: true, alpha: false });
+    if (!cv.dataset.suivi) { cv.dataset.suivi = '1'; cv.addEventListener('webglcontextlost', e => e.preventDefault()); cv.addEventListener('webglcontextrestored', () => initGL()); }   // moteur graphique relancé
     if (!gl) { $('#s3-view').insertAdjacentHTML('beforeend', '<p class="empty">WebGL2 indisponible : la vue 3D ne peut pas s\'afficher.</p>'); return; }
     texs.clear();
     const p = gl.createProgram();
@@ -181,6 +182,9 @@ export function initStage3d(ctx) {
   function zoneTex(z, eng) {
     let t = texs.get(z.id);
     if (!t) {
+      const alive = new Set(show().slices.map(s => s.id));                      // zones supprimées : leurs textures sont rendues à la carte graphique
+      for (const [id, x] of texs) if (!alive.has(id)) { gl.deleteTexture(x); texs.delete(id); }
+      for (const [id, x] of masks) if (!alive.has(id)) { gl.deleteTexture(x.tex); masks.delete(id); }
       t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
@@ -377,7 +381,8 @@ export function initStage3d(ctx) {
       else if (act === 'reset-one') { delete st3().screens[z.id]; save(); renderSide(); }
       else if (act === 'size-reset') { const e2 = st3().screens[z.id]; if (e2) { delete e2.w; delete e2.h; } save(); renderSide(); }
       else if (act === 'mirror') {
-        const s = scr(z), other = zones().filter(x => x.id !== z.id).sort((a, b) => Math.abs(scr(a).x + s.x) - Math.abs(scr(b).x + s.x))[0];
+        const s = scr(z); if (Math.abs(s.x) < s.w / 2) { ctx.toast(`« ${z.name} » est au centre : son symétrique serait au même endroit. Choisis un écran de côté.`); return; }
+        const other = zones().filter(x => x.id !== z.id).sort((a, b) => Math.abs(scr(a).x + s.x) - Math.abs(scr(b).x + s.x))[0];
         if (!other) { ctx.toast('Il faut une autre zone pour la placer en symétrique.'); return; }
         setScr(other, { x: -s.x, y: s.y, z: s.z, rot: -s.rot, tilt: s.tilt }); save(); renderSide();
         ctx.toast(`« ${other.name} » placé en symétrique de « ${z.name} ».`);

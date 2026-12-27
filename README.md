@@ -464,10 +464,11 @@ latéraux ». Une scène peut avoir jusqu'à **20 calques**.
 
 ## Indicateur Santé
 
-Sur un PC Windows à puce Intel (décodage par la carte graphique), une sortie peut passer d'elle-même à **30 dessins par seconde** quand
-deux vidéos jouent, même le temps d'un fondu (ou une seule, sur plusieurs sorties), ou dès qu'une vidéo se fige : sans cela, le dessin prend la place du décodage et toutes les
-vidéos s'arrêtent (`js/cadence.js`). La Santé l'indique sans alerte ; retour à 60 dix secondes après la dernière vidéo. Les autres sorties (écran retour) et la
-fenêtre de la régie s'allègent en même temps. Limite connue : cinq ou six vidéos HD sur deux sorties qui montrent tout le mur restent trop lourdes.
+Sur un PC Windows à puce Intel (décodage par la carte graphique), les sorties dessinent à 60 images par seconde. Elles passent d'elles-mêmes à **30** seulement
+quand la puce est débordée : vidéo figée 1,5 s, deux vidéos à débloquer en dix secondes, ou des vidéos qui affichent déjà moins d'images qu'à 30, trois secondes
+de suite (`js/cadence.js`). La Santé l'indique ; retour à 60 dès que la colonne est plus légère depuis trois secondes. Les autres sorties s'allègent en même temps, et la fenêtre de la
+régie dessine à 30 tant qu'une sortie joue une vidéo. Avec l'ancien décodeur (mode de compatibilité), l'allègement reste automatique dès deux vidéos.
+Repère sur un HP à puce Iris Xe : 4 vidéos Full HD à 30, ou 2 à 60, sur une sortie.
 
 Pastille **« Santé »** dans la barre du haut : verte (fluide), orange (à surveiller), rouge clignotante (risque de coupure, avec un
 message). Chaque fenêtre de sortie mesure chaque seconde ses images par seconde, ses **saccades** (images affichées en retard), les
@@ -545,17 +546,19 @@ coince. Pour trouver la bonne combinaison sur un PC donné, sans recompiler :
 - **Cause trouvée sur ce PC : le décodage des vidéos par la carte graphique.** Avec `--disable-accelerated-video-decode`
   (décodage par le processeur), la sortie est fluide sur la télé (Lenovo LOQ, carte NVIDIA).
   Mais un portable à **puce Intel seule** (HP i7-1165G7) n'arrive pas à décoder une 4K + une 1440p au processeur (24 i/s, images
-  perdues). D'où le **choix automatique sous Windows** (tant que l'utilisateur n'a rien coché) : carte graphique si l'ordinateur
-  n'a que des puces Intel, processeur s'il a une carte NVIDIA ou AMD. Les cartes sont mémorisées dans `gpuVendors`
+  perdues). D'où le **choix automatique sous Windows** (tant que l'utilisateur n'a rien coché) : carte graphique avec une puce
+  Intel ou, depuis le 25/12/2026, une carte NVIDIA (le gel venait de l'attente de l'écran, supprimée) ; processeur avec une AMD, jamais essayée. Les cartes sont mémorisées dans `gpuVendors`
   (`reglages-bureau.json`, lues dans Windows au premier lancement puis à chaque démarrage). Le menu
   **Affichage → Décoder les vidéos avec la carte graphique** force l'un ou l'autre (redémarre la régie, réglage `hwDecode`).
   Un ancien choix contraire à l'automatique est oublié une seule fois (`electron/decodage.js`, réglage `hwDecodeRevu`) ; refait ensuite, il est gardé.
-  Le Mac garde le décodage par la carte graphique. Sur un PC à puce Intel seule, la Santé conseille ce menu quand la sortie perd des images en décodage
+  Le Mac garde le décodage par la carte graphique. Quand le choix automatique est la carte, la Santé conseille ce menu quand la sortie perd des images en décodage
   processeur, et signale une batterie sous 20 % sans chargeur ou un écran de sortie réglé sous 50 Hz (la cible d'images/s suit alors l'écran).
 
-- **Affichage → Mode d'affichage** (redémarre la régie) : Normal ; A = sans composition directe (`--disable-direct-composition`) ;
-  B = moteur OpenGL (`--use-angle=gl`) ; C = sans synchronisation verticale (`--disable-gpu-vsync`). Réglage `gfx` de
-  `reglages-bureau.json`.
+- **Affichage → Mode d'affichage** (redémarre la régie, réglage `gfx` de `reglages-bureau.json`, détail dans `electron/graphique.js`) :
+  - **Normal** : quand la carte graphique décode les vidéos, la sortie n'attend plus l'écran (`--disable-gpu-vsync`) et le décodeur garde tout son temps ;
+  - **Essai : décodeur Direct3D 12** : pour comparer seulement, il garde trop de mémoire quand on enchaîne les colonnes ;
+  - **Ancien décodeur** : comme la bêta 26 ; **A** = sans composition directe ; **B** = moteur OpenGL.
+  L'ancien choix « C » (sans synchronisation verticale) est devenu le réglage normal.
 - **Sortie → Type de plein écran** (Windows) : plein écran du système, ou **fenêtre sans bordure** qui couvre l'écran au premier
   plan (réglage `outFs`). Les sorties ouvertes sont rouvertes tout de suite dans le nouveau mode.
 - Toujours sous Windows : `CalculateNativeWinOcclusion` est coupé (Chromium peut croire à tort qu'une fenêtre du 2e écran est

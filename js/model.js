@@ -142,7 +142,7 @@ export const QUICK_MAX = 3;                                // places rapides de 
 export function defaultShow() {
   const layers = [newLayer('Fond'), newLayer('Média'), newLayer('Titres')];
   const show = {
-    name: 'Nouveau show', cols: 8, bpm: 120, comp: { w: 1920, h: 1080 }, output: { w: 1920, h: 1080 },
+    name: 'Nouveau show', rev: '', cols: 8, bpm: 120, comp: { w: 1920, h: 1080 }, output: { w: 1920, h: 1080 },
     layers, clips: {}, cells: {}, cues: [], slices: [], master: { opacity: 1 }, customOut: false, keys: [], pool: [], quick: Array(QUICK_MAX).fill(null), files: null,
     outputs: [{ id: 'main', name: 'LED principale', mode: 'comp', zoneId: '', hidden: [], screen: '' }],
   };
@@ -178,11 +178,24 @@ const TR_CODE = { fade: 0, cut: 0, dip: 0, wipe: 1, wipedown: 2, slide: 3, iris:
 /** Code de la transition pour le moteur (0 = simple fondu d'opacité). */
 export const transitionCode = id => TR_CODE[id] || 0;
 
+/** Identifiants d'un fichier de show fabriqué ou abîmé : ils sont écrits tels quels dans la page, donc lettres, chiffres, « - _ : . » seulement. */
+function safeIds(s) {
+  const bad = new Set(), ok = id => /^[\w:.-]*$/.test(id);
+  const see = v => { if (Array.isArray(v)) v.forEach(see); else if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) { if (k === 'id' && typeof x === 'string' && !ok(x)) bad.add(x); see(x); } };
+  see(s); for (const k of Object.keys(s.clips || {})) if (!ok(k)) bad.add(k);
+  if (!bad.size) return s;
+  let j = JSON.stringify(s); for (const id of bad) j = j.split(JSON.stringify(id)).join(JSON.stringify(uid()));
+  return JSON.parse(j);
+}
 export function normalizeShow(s) {
   const d = defaultShow();
-  if (!s || typeof s !== 'object' || !Array.isArray(s.layers) || !s.layers.length) return d;
+  if (s && typeof s === 'object') s = safeIds(s);
+  const first = s && typeof s === 'object' && !(Array.isArray(s.layers) && s.layers.length) && Array.isArray(s.scenes) ? s.scenes.find(x => Array.isArray(x?.layers) && x.layers.length) : null;      // calques absents mais scènes présentes : le show n'est pas vide
+  if (first) s = { ...s, layers: first.layers, cells: first.cells, cols: first.cols, sceneId: first.id };
+  if (!s || typeof s !== 'object' || !Array.isArray(s.layers) || !s.layers.length) return s === d ? d : normalizeShow({ ...d });      // show neuf : tous ses champs, comme un show relu
   const show = { ...s };
   show.name = String(show.name || 'Show');
+  show.rev = typeof show.rev === 'string' ? show.rev.slice(0, 40) : '';      // change à chaque enregistrement : dit si la copie locale de la régie est plus récente que le disque
   show.cols = clamp(Math.round(+show.cols || 8), 1, 32);
   show.bpm = clamp(+show.bpm || 120, 20, 300);
   const dim = (o, dw, dh) => ({ w: clamp(Math.round(+o?.w || dw), 16, 16384), h: clamp(Math.round(+o?.h || dh), 16, 16384) });
@@ -198,13 +211,15 @@ export function normalizeShow(s) {
   for (const [id, c] of Object.entries(show.clips)) {
     if (!c || !c.type) { delete show.clips[id]; continue; }
     show.clips[id] = { ...newClip(c.type), ...c, id };
+    if (c.pages != null) show.clips[id].pages = Math.max(1, Math.round(+c.pages) || 1);      // écrit tel quel dans la page de la régie : un nombre, rien d'autre
     if (c.type === 'slideshow') show.clips[id].items = slideshowItems(c.items);
   }
   // Scènes : chaque scène a sa propre grille (calques + cases + nb de colonnes). show.layers / cells / cols = la scène en cours
   // d'édition (mêmes tableaux que dans show.scenes, voir bindScene). Un show ancien sans scènes en reçoit une faite de sa grille.
   const normScene = (sc, i) => {
+    sc ||= {};
     const cols = clamp(Math.round(+sc.cols || show.cols || 8), 1, 32);
-    const layers = (Array.isArray(sc.layers) && sc.layers.length ? sc.layers : [newLayer('Fond')]).map(l => ({ ...newLayer(l.name || 'Calque'), ...l, id: l.id || uid(), fx: { ...FX_DEFAULT, ...(l.fx || {}) } }));
+    const layers = (Array.isArray(sc.layers) && sc.layers.some(l => l && typeof l === 'object') ? sc.layers.filter(l => l && typeof l === 'object') : [newLayer('Fond')]).map(l => ({ ...newLayer(l.name || 'Calque'), ...l, id: l.id || uid(), fx: { ...FX_DEFAULT, ...(l.fx || {}) } }));
     const cells = {};
     for (const l of layers) {
       const row = Array.isArray(sc.cells?.[l.id]) ? sc.cells[l.id].slice(0, cols) : [];
@@ -218,7 +233,7 @@ export function normalizeShow(s) {
   if (!show.scenes.some(sc => sc.id === show.sceneId)) show.sceneId = show.scenes[0].id;
   bindScene(show, show.sceneId);
   // Conducteurs : chacun sa liste de séquences et sa position. Un show ancien (une seule liste show.cues) en reçoit un.
-  const normCues = list => (Array.isArray(list) ? list : []).filter(c => c && typeof c === 'object').map(c => ({ id: c.id || uid(), name: c.name || 'Séquence', layers: { ...(c.layers || {}) }, fade: +c.fade >= 0 ? +c.fade : 1, auto: +c.auto > 0 ? +c.auto : 0, sceneId: typeof c.sceneId === 'string' ? c.sceneId : '' }));
+  const normCues = list => (Array.isArray(list) ? list : []).filter(c => c && typeof c === 'object').map(c => ({ id: c.id || uid(), name: c.name || 'Séquence', layers: { ...(c.layers || {}) }, fade: +c.fade >= 0 ? +c.fade : 1, auto: +c.auto > 0 ? Math.min(AUTO_MAX, +c.auto) : 0, sceneId: typeof c.sceneId === 'string' ? c.sceneId : '' }));
   const conds = Array.isArray(show.conductors) && show.conductors.length ? show.conductors : [{ id: show.condId, name: 'Conducteur 1', cues: show.cues, pos: -1 }];
   show.conductors = conds.filter(c => c && typeof c === 'object').map((c, i) => ({ id: c.id || uid(), name: String(c.name || 'Conducteur ' + (i + 1)).slice(0, 40), cues: normCues(c.cues), pos: Number.isInteger(c.pos) ? c.pos : -1 }));
   if (!show.conductors.length) show.conductors = [{ id: uid(), name: 'Conducteur 1', cues: [], pos: -1 }];
@@ -230,7 +245,7 @@ export function normalizeShow(s) {
   show.files = Array.isArray(show.files) ? show.files.filter((f, i, a) => typeof f === 'string' && f && a.indexOf(f) === i) : null;
   // Ordre de la médiathèque choisi à la main (shows anciens sans « files » ; sinon c'est l'ordre de « files » qui compte).
   show.libOrder = Array.isArray(show.libOrder) ? show.libOrder.filter((f, i, a) => typeof f === 'string' && f && a.indexOf(f) === i) : [];
-  show.keys = (Array.isArray(show.keys) ? show.keys : []).filter(k => k && k.code && k.action).map(k => ({ code: String(k.code), shift: !!k.shift, alt: !!k.alt, meta: !!k.meta, action: String(k.action), target: k.target == null ? '' : String(k.target), scene: show.scenes.some(s => s.id === k.scene) ? k.scene : '' }));   // scene : '' = valable dans toutes les scènes
+  show.keys = (Array.isArray(show.keys) ? show.keys : []).filter(k => k && k.code && k.action && !(k.scene && !show.scenes.some(s => s.id === k.scene))).map(k => ({ code: String(k.code), shift: !!k.shift, alt: !!k.alt, meta: !!k.meta, action: String(k.action), target: k.target == null ? '' : String(k.target), scene: show.scenes.some(s => s.id === k.scene) ? k.scene : '' }));   // scene : '' = valable dans toutes les scènes
   // Sorties : la principale (id 'main' = la LED, avec le mapping) + d'autres écrans (retour conférenciers, autre salle…).
   // Chaque sortie montre toute la composition ou une seule zone en plein cadre, sans les calques listés dans `hidden`.
   const allLayerIds = new Set(show.scenes.flatMap(sc => sc.layers.map(l => l.id)));
@@ -241,12 +256,26 @@ export function normalizeShow(s) {
   const outs = Array.isArray(show.outputs) ? show.outputs.filter(o => o && typeof o === 'object') : [];
   if (!outs.length || outs[0].id !== 'main') outs.unshift({ id: 'main', name: 'LED principale', ...(outs.find(o => o.id === 'main') || {}) });
   show.outputs = outs.filter((o, i, a) => i === 0 || (o.id !== 'main' && a.findIndex(x => x.id === o.id) === i)).map(normOut);
-  show.slices = (Array.isArray(show.slices) ? show.slices : []).filter(z => z && z.src && Array.isArray(z.dst) && z.dst.length === 4)
+  show.slices = (Array.isArray(show.slices) ? show.slices : []).filter(z => z && z.src && Array.isArray(z.dst) && z.dst.length === 4 && z.dst.every(p => Array.isArray(p)))
     .map(z => ({ id: z.id || uid(), name: z.name || 'Zone', on: z.on !== false, custom: z.custom === true, ...(validQuad(z.quad) ? { quad: z.quad.map(p => [Math.round(+p[0]), Math.round(+p[1])]) } : {}), shape: z.shape in SHAPE_INDEX && (z.shape !== 'libre' || validPoly(z.poly)) ? z.shape : 'rect', ...(z.shape === 'libre' && validPoly(z.poly) ? { poly: z.poly.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)]), ...(Array.isArray(z.extra) && z.extra.some(validPoly) ? { extra: z.extra.filter(validPoly).map(g => g.map(p => [clamp(+p[0], 0, 1), clamp(+p[1], 0, 1)])) } : {}) } : {}), src: { x: +z.src.x || 0, y: +z.src.y || 0, w: Math.max(1, +z.src.w || 1), h: Math.max(1, +z.src.h || 1), rot: +z.src.rot || 0 }, dst: z.dst.map(p => [+p[0] || 0, +p[1] || 0]), ...(+z.pitch > 0 ? { pitch: +z.pitch, pw: +z.pw || 0, ph: +z.ph || 0 } : {}) }));   // pitch/pw/ph : écran LED (mm, m, m) saisi dans Mapping
   if (!show.slices.length) show.slices.push(newSlice(show, 'Écran principal'));
   show.stage3d = normalizeStage3d(show.stage3d, show.slices);
   show.pitch = +show.pitch > 0 ? Math.min(40, +show.pitch) : 0;      // pitch du mur (mm) pour lire la composition en mètres ; 0 = pas encore choisi (3,9 affiché)
   return show;
+}
+
+/** Compte à rebours vers une heure : l'occurrence la plus utile. Dépassée depuis moins de 6 h : « terminé » ; sinon la prochaine. Avant, l'heure
+ *  était toujours celle du jour : « 00:30 » lancé à 23 h affichait la fin tout de suite, et un chrono fini repartait pour 24 h à minuit. */
+export function nextHour(now, hhmm) {
+  const [h, m] = String(hhmm || '0:0').split(':').map(Number), d = new Date(now); d.setHours(h || 0, m || 0, 0, 0);
+  if (d.getTime() < now - 6 * 3600e3) d.setDate(d.getDate() + 1); else if (d.getTime() > now + 18 * 3600e3) d.setDate(d.getDate() - 1);
+  return d.getTime();
+}
+/** Vitesse d'un clip changée pendant qu'il joue : son heure de lancement est recalculée pour que « temps écoulé × vitesse » ne bouge pas. Sinon une autre
+ *  sortie ouverte ensuite, ou une reconstruction, montrait un autre moment. `doux` : la lecture en cours n'est pas recalée, elle y est déjà. */
+export function keepPlace(L, old, speed, now) {
+  if (!(old > 0) || !(speed > 0) || old === speed) return;
+  const ref = L.pausedAt || now; L.at ||= L.t0; L.t0 = Math.round(ref - (ref - L.t0) * old / speed); L.doux = L.t0;
 }
 
 export const mainOutput = () => ({ id: 'main', name: 'LED principale', mode: 'comp', zoneId: '', hidden: [], screen: '' });
@@ -259,6 +288,36 @@ export function setDark(show, live, id, on) {
   const ids = (show.outputs?.length ? show.outputs : [mainOutput()]).map(o => o.id), now = Object.fromEntries(ids.map(i => [i, i === id ? !!on : isDark(live, i)]));
   if (ids.every(i => now[i] === now[ids[0]])) { live.blackout = now[ids[0]]; live.dark = {}; return; }
   live.dark = Object.fromEntries(ids.filter(i => now[i] !== !!live.blackout).map(i => [i, now[i]]));
+}
+/** Suite automatique d'une séquence, en secondes (10 h au plus : au-delà de 24 jours, une minuterie de navigateur part tout de suite). */
+export const AUTO_MAX = 36000;
+/** Ce qui est à la sortie, relu dans la copie locale après un rechargement de la régie : le mur doit être retrouvé tel quel, noir compris. */
+export function restoreLive(show, saved) {
+  const l = emptyLive(); if (!saved?.layers) { l.sceneId = ''; return l; }
+  l.sceneId = sceneById(show, saved.sceneId) ? saved.sceneId : show.sceneId;
+  for (const layer of layersFor(show, l)) {
+    const L = saved.layers[layer.id];
+    if (L?.clipId && show.clips[L.clipId]) l.layers[layer.id] = { clipId: L.clipId, t0: +L.t0 || Date.now(), fade: L.fade, ...(L.tr ? { tr: L.tr } : {}), ...(L.pausedAt ? { pausedAt: +L.pausedAt } : {}), ...(L.at ? { at: +L.at } : {}) };
+  }
+  l.cue = Number.isInteger(saved.cue) && saved.cue < show.cues.length ? saved.cue : -1;
+  if (l.cue >= 0 && +saved.autoAt > 0) l.autoAt = +saved.autoAt;
+  l.mute = !!saved.mute; l.blackout = !!saved.blackout; l.beat0 = +saved.beat0 || l.beat0;
+  for (const o of show.outputs || []) if (typeof saved.dark?.[o.id] === 'boolean') l.dark[o.id] = saved.dark[o.id];
+  return l;
+}
+/** Zones fusionnées, séparées (`to` = la nouvelle) ou supprimées (`to` = '') : tout ce qui les visait suit, dans toutes les scènes, les clips et
+ *  les sorties. Oubliée dans une autre scène, une zone disparue faisait passer ses clips sur toute l'image. */
+export function replaceZones(show, from, to = '') {
+  const old = new Set(from);
+  for (const sc of show.scenes) for (const l of sc.layers) if (old.has(l.zone)) l.zone = to;
+  for (const c of Object.values(show.clips)) {
+    if (old.has(c.zone)) c.zone = to || (show.quick.includes(c.id) ? 'all' : '');
+    if (Array.isArray(c.frameZones) && c.frameZones.some(id => old.has(id))) {
+      c.frameZones = [...new Set(c.frameZones.map(id => (old.has(id) ? to : id)).filter(Boolean))];
+      if (!c.frameZones.length) c.frameZones = ['-'];                                 // liste vide = « tous les écrans » : ce n'est pas ce qui était choisi
+    }
+  }
+  for (const o of show.outputs) if (old.has(o.zoneId)) { o.zoneId = to; if (!to && o.mode === 'zone') o.mode = 'comp'; }
 }
 export function emptyLive() { return { layers: {}, blackout: false, dark: {}, mute: false, test: false, cue: -1, beat0: Date.now(), sceneId: '' }; }
 
@@ -300,21 +359,21 @@ export function pruneClips(show, keep = []) {
 /** Place rapide : calque qui affiche ce clip dans la scène ouverte, et calques à éteindre pour qu'il se voie.
  *  Clip sur toute l'image : il prend la place de tout, sauf des calques « Reste affiché ». Clip d'une zone : il ne remplace que ce
  *  qui joue dans cette zone, les autres écrans continuent. `layers` = état de lecture (préparation ou sortie). null : aucun calque libre. */
-export function quickPlan(show, clip, layers) {
+export function quickPlan(show, clip, layers, list = show.layers) {
   const zoneOf = (c, l) => { const id = c?.zone === 'all' ? '' : (c?.zone || l.zone || ''); return show.slices.some(z => z.id === id) ? id : ''; };
   const zone = zoneOf(clip, { zone: '' }), playing = l => show.clips[layers[l.id]?.clipId] || null;
-  const usable = show.layers.filter(l => !l.mute && +l.opacity > 0 && !(show.outputs?.[0]?.hidden || []).includes(l.id) && !(l.keep && playing(l) && playing(l) !== clip));
+  const usable = list.filter(l => !l.mute && +l.opacity > 0 && !(show.outputs?.[0]?.hidden || []).includes(l.id) && !(l.keep && playing(l) && playing(l) !== clip));
   // Le calque le plus neutre : pas « Reste affiché », opaque, mélange normal ; à égalité, celui du fond (toute l'image) ou du haut (zone).
   const score = l => (l.keep ? 4 : 0) + (+l.opacity < 1 ? 2 : 0) + (l.blend && l.blend !== 'normal' ? 2 : 0);
   const best = list => list.reduce((a, l) => (a && score(a) <= score(l) ? a : l), null);
   // Une image ou une vidéo pleine sur un calque plus haut cacherait l'affiche d'une zone : on prend alors un calque libre au-dessus d'elle.
   const hides = l => { const c = playing(l); return c && c !== clip && !l.keep && !zoneOf(c, l) && +l.opacity === 1 && (!l.blend || l.blend === 'normal') && ['video', 'image', 'slideshow', 'doc', 'camera', 'screen'].includes(c.type); };
-  const top = zone ? show.layers.findLastIndex(hides) : -1, above = l => show.layers.indexOf(l) > top;
+  const top = zone ? list.findLastIndex(hides) : -1, above = l => list.indexOf(l) > top;
   const layer = zone
     ? best(usable.filter(l => l.zone === zone && above(l))) || best(usable.filter(l => !l.zone && above(l) && (!playing(l) || playing(l) === clip)).reverse()) || best(usable.filter(l => l.zone === zone)) || best(usable.filter(l => !l.zone && (!playing(l) || playing(l) === clip)).reverse())
     : best(usable.filter(l => !l.zone)) || best(usable);
   if (!layer) return null;
-  return { layer: layer.id, stop: show.layers.filter(l => l !== layer && !l.keep && playing(l) && (!zone || zoneOf(playing(l), l) === zone)).map(l => l.id) };
+  return { layer: layer.id, stop: list.filter(l => l !== layer && !l.keep && playing(l) && (!zone || zoneOf(playing(l), l) === zone)).map(l => l.id) };
 }
 
 /* ---------- Géométrie du mapping ---------- */

@@ -41,14 +41,29 @@ on run argv
 				set show type of showSet to slide show type window
 				run slide show showSet
 				delay 1
-				-- Taille connue : 1280 × 768 points = barre de titre + diapositive 16:9 de 1280 × 720 + marge basse (coins arrondis).
-				try
-					set height of slide show window 1 to 768
-					set width of slide show window 1 to 1280
-				end try
 			end if
 			if (count of slide show windows) is 0 then error "aucun diaporama en cours"
-			set ssView to slide show view of slide show window 1
+			-- Deux PowerPoint en direct : on pilote CELUI du clip, pas le premier de la liste.
+			set ssNum to 1
+			if (count of argv) > 1 then
+				set ssNum to 0
+				set wanted to do shell script "basename " & quoted form of (item 2 of argv)
+				repeat with i from 1 to (count of slide show windows)
+					try
+						if (name of (presentation of slide show window i)) is wanted then set ssNum to i
+					end try
+				end repeat
+				-- Diaporama du clip fermé : ne jamais agir sur un autre, qui est peut-être sur le mur.
+				if ssNum is 0 then error "aucun diaporama en cours"
+			end if
+			if act is "open" then
+				-- Taille connue : 1280 × 768 points = barre de titre + diapositive 16:9 de 1280 × 720 + marge basse (coins arrondis).
+				try
+					set height of slide show window ssNum to 768
+					set width of slide show window ssNum to 1280
+				end try
+			end if
+			set ssView to slide show view of slide show window ssNum
 			-- Pointeur toujours masqué dans le diaporama : la capture Chrome inclut le curseur de la souris, et sans cela
 			-- il apparaîtrait sur le mur dès que la souris passe sur la fenêtre PowerPoint.
 			try
@@ -69,7 +84,7 @@ on run argv
 			-- curseur de la souris qui passait dessus apparaissait dans la capture (sur le mur et sur l'écran retour).
 			try
 				set {px, py} to my parkTarget()
-				set w to slide show window 1
+				set w to slide show window ssNum
 				if (((left position of w) - px) ^ 2 > 4) or (((top of w) - py) ^ 2 > 4) then
 					set left position of w to px
 					set top of w to py
@@ -88,8 +103,8 @@ on run argv
 					end if
 				end try
 			end if
-			set total to count of slides of (presentation of slide show window 1)
-			return ((current show position of ssView) as text) & "/" & total & "/" & ((height of slide show window 1) as integer)
+			set total to count of slides of (presentation of slide show window ssNum)
+			return ((current show position of ssView) as text) & "/" & total & "/" & ((height of slide show window ssNum) as integer)
 		end tell
 	end timeout
 end run

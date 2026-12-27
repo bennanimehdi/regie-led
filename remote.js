@@ -4,6 +4,7 @@
  * Ni médias, ni show, ni fichiers. Tout (sauf la page vide) demande le code d'accès.
  *
  *   téléphone ⇄ (Wi-Fi, code) ⇄ ce module ⇄ (127.0.0.1) ⇄ régie (js/remotehost.js), qui seule décide et agit. */
+import { writeSafe } from './fichiers.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
@@ -50,7 +51,7 @@ export function createRemote({ root, dataDir, host = '0.0.0.0', port = PORT }) {
   const images = new Map([['sortie', null], ['prep', null]]), waiting = new Set(); let imgN = 0, looking = 0, showing = false;      // mini écran : dernière image de chaque vue
   const phones = new Set(), thumbs = new Map(), bad = new Map();           // thumbs : clip → { v, buf } ; bad : adresse → { n, t }
 
-  const save = () => fsp.writeFile(CONF, JSON.stringify(conf), { mode: 0o600 });
+  const save = () => writeSafe(CONF, JSON.stringify(conf), { mode: 0o600 });
   const end = (res, code, body = {}) => { res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(body)); };
   let pulse = 0;                                                           // dernier signe de vie de la régie : connectée mais figée = elle ne répond pas
   const alive = () => !!regie && Date.now() - pulse < MUTE;

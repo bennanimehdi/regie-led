@@ -93,3 +93,75 @@ test('rythme allégé régulier selon l’écran', () => {
   assert.equal(slowRate(60), 30); assert.equal(slowRate(50), 25); assert.equal(slowRate(0), 25); assert.equal(slowRate(30), 30);
   for (const hz of [30, 50, 60, 120, 144]) { const c = new Cadence(true); c.slow = true; assert.ok(Math.abs(draws(c, hz) - slowRate(hz)) <= 1, hz + ' Hz'); }
 });
+/** Trois sorties (ou n), une image par 100 ms : f(t) rend { v: vidéos en plus de l'état, pertes: part d'images perdues à 60, autres: charge des autres }. Images gardées = au plus les dessins faits. */
+const suite = (duree, f, { n = 3, init } = {}) => {
+  const c = new Cadence(true, { lastResort: true, budget: 290e6 }), J = [], K = new Map(); let lent = 0; init?.(c);
+  for (let t = 0; t < duree * 1000; t += 100) {
+    const e = f(t / 1000, c); c.mix = e.mix ?? 'x'; for (let i = 1; i < n; i++) c.other('s' + i, t, i === 1, false, i === 1 ? e.autres || 0 : 0);
+    const L = (e.v || [{}]).map(o => { const v = { id: 'a', rate: 30, ahead: true, load: 62e6, ...o }, k = K.get(v.id) || { f: 0, k: 0 }, d = c.deep ? 15 : c.slow ? 30 : 60; if (!v.seeking && !v.gel) { k.f += v.rate / 10; k.k += Math.min(v.rate, d) / 10 * (c.slow ? 1 : 1 - (o.pertes ?? e.pertes ?? 0)); } K.set(v.id, k); return vid({ ...v, frames: k.f, kept: k.k }); });
+    const w = c.watch(t, L); if (w) J.push({ t: t / 1000, slow: c.slow, w }); if (c.slow) lent += 0.1;
+  } return { J, lent, c };
+};
+const colonnes = (s, f) => t => ({ mix: 'c' + Math.floor(t / s), ...f(t) });
+test('trois sorties : 30 dès la première seconde de pertes ; deux sorties : trois secondes comme avant', () => {
+  const mal = t => ({ pertes: t >= 5 ? 0.25 : 0 }), trois = suite(20, mal), deux = suite(20, mal, { n: 2 });
+  assert.equal(trois.J[0].w, 'premières images perdues'); assert.ok(trois.J[0].t <= 7.2, String(trois.J[0].t)); assert.equal(deux.J[0].w, 'trop d’images perdues'); assert.ok(deux.J[0].t >= 7.5);
+});
+test('trois sorties, vraie surcharge : jamais de retour à 60 en pleine lecture ; aux colonnes suivantes, essais de plus en plus rares, un toutes les dix minutes au moins', () => {
+  const fixe = suite(7200, () => ({ pertes: 0.25 })); assert.equal(fixe.J.length, 1, JSON.stringify(fixe.J));
+  for (const s of [5, 20]) { const x = suite(7200, colonnes(s, () => ({ pertes: 0.25 }))), L = x.J.filter(y => y.slow).map(y => y.t), e = L.slice(1).map((y, i) => y - L[i]); assert.ok(7200 - x.lent < 150, `colonne toutes les ${s} s : ${7200 - x.lent} s à 60`); assert.ok(Math.max(...e) > 500 && Math.max(...e) < 660, String(e)); }
+});
+test('trois sorties, dessin irrégulier retenu dix minutes : ce délai ne remonte pas à 60 en pleine lecture', () => {
+  const x = suite(1300, t => ({ mix: t < 1000 ? 'lourd' : 'leger' }), { init: c => { c.irregular = (o => function (now, p) { this.pace.bad = this.mix === 'lourd' && !this.slow ? 9 : 0; return o.call(this, now, p); })(c.irregular); } });
+  assert.deepEqual(x.J.map(y => [y.slow, y.t < 1 || (y.t > 1000 && y.t < 1005)]), [[true, true], [false, true]], JSON.stringify(x.J));
+});
+test('trois sorties, un accroc isolé, même sur une charge proche de la limite : retour à 60 à la colonne suivante', () => {
+  for (const load of [62e6, 249e6]) { const x = suite(1800, colonnes(40, t => ({ v: [{ load }], pertes: t >= 20 && t < 20.3 ? 0.9 : 0 }))); assert.ok(x.lent > 15 && x.lent < 30, `${load} : ${x.lent} s`); }
+  const x = suite(3600, colonnes(20, t => ({ pertes: t % 100 >= 50 && t % 100 < 50.3 ? 0.9 : 0 }))); assert.ok(x.lent < 3600 * 0.4, `accrocs toutes les 100 s : ${x.lent} s à 30 sur 3600`);
+});
+test('trois sorties, retour de 15 à 60 : le temps passé à 15 ne compte pas comme des pertes', () => {
+  for (let d = 0; d < 1000; d += 100) { const x = suite(60, t => ({ autres: t < 20 + d / 1000 ? 600e6 : 0 })); assert.ok(x.J.some(y => y.slow) && !x.J.some(y => y.w === 'premières images perdues'), JSON.stringify(x.J)); assert.equal(x.c.slow, false); }
+});
+test('trois sorties : une vidéo qui s’efface, s’ouvre, attend l’heure du départ ou se déplace ne donne pas l’alerte rapide', () => {
+  const rien = (nom, f) => assert.deepEqual(suite(40, f).J, [], nom);
+  rien('s’efface après avoir joué', t => ({ v: [{}, ...(t < 21.5 ? [{ id: 'b', leaving: t >= 20, pertes: t >= 20 ? 0.6 : 0 }] : [])] }));
+  for (const s of [0.6, 1, 1.3, 2]) { rien(`sans image pendant ${s} s`, t => ({ v: [{}, ...(t >= 10 ? [{ id: 'b', gel: t < 10 + s }] : [])] })); rien(`retenue ${s} s jusqu’au départ`, t => ({ v: [{}, ...(t >= 10 ? [{ id: 'b', gel: t >= 10.4 && t < 10.4 + s, ahead: !(t >= 10.4 && t < 10.4 + s) }] : [])] })); }
+  rien('déplacement', t => ({ v: [{ seeking: t >= 10 && t < 10.4, pertes: t >= 10.4 && t < 10.8 ? 0.6 : 0 }] }));
+  rien('l’ancienne colonne cale pendant que la suivante s’ouvre', t => { const k = Math.floor(t / 10), x = t % 10; return { v: [{ id: 'c' + k, gel: x < 0.8 }, ...(k && x < 1.3 ? [{ id: 'c' + (k - 1), leaving: x >= 0.8, pertes: 0.5 }] : [])] }; });
+});
+test('trois sorties : pause commune du dessin, pas d’alerte', () => {
+  assert.deepEqual(suite(40, (t, c) => { c.breath = t >= 10 && t < 11.2; return { pertes: c.breath ? 0.9 : 0 }; }).J, []);
+});
+/** Trois sorties qui se parlent (messages 100 ms plus tard) : f(sortie, t) → { mix, load, pertes, pause, irregulier }. Rend le temps passé allégé, par sortie, et les changements. */
+const trio = (duree, f) => {
+  const C = [0, 1, 2].map(() => new Cadence(true, { lastResort: true, budget: 290e6 })), K = [0, 0, 0].map(() => ({ f: 0, k: 0 })), lent = [0, 0, 0], J = []; let msg = [];
+  C.forEach((c, i) => { c.irregular = (o => function (now, p) { this.pace.bad = !this.slow && f(i, now / 1000).irregulier ? 9 : 0; return o.call(this, now, p); })(c.irregular); });
+  for (let t = 0; t < duree * 1000; t += 100) {
+    for (const m of msg) C.forEach((c, i) => { if (i !== m.i) c.other('s' + m.i, t, ...m.a); }); msg = [];
+    C.forEach((c, i) => { const e = f(i, t / 1000); c.mix = e.mix; const k = K[i], joue = e.load > 0 && !e.pause; if (joue) { k.f += 3; k.k += 3 * (c.slow ? 1 : 1 - (e.pertes || 0)); }
+      const w = c.watch(t, e.load ? [vid({ id: e.mix, rate: 30, ahead: true, load: e.load, playing: joue, pause: !!e.pause, frames: k.f + 100, kept: k.k + 100 })] : []); if (w) J.push([i, t / 1000, c.slow, w]); if (c.slow) lent[i] += 0.1; msg.push({ i, a: [joue, c.level, c.asked || 0, c.mix, 0, 0, !!e.pause && e.load > 0] }); });
+  } return { lent, J };
+};
+test('trois sorties, dont une au contenu fixe : elle ne garde pas les murs à 30 quand les colonnes redeviennent légères', () => {
+  const col = t => 'm' + Math.floor(t / 20);
+  const cas = { 'accroc sur la vidéo de repos': (i, t) => (i === 2 ? { mix: 'repos', load: 62e6, pertes: t >= 30 && t < 30.3 ? 0.9 : 0 } : { mix: col(t), load: 62e6 }),
+    'mur lourd une minute': (i, t) => (i === 2 ? { mix: 'repos', load: 62e6, pertes: t < 60 ? 0.3 : 0 } : { mix: col(t), load: 62e6 }),
+    'dessin irrégulier pendant cinq colonnes': (i, t) => (i === 2 ? { mix: 'chrono', load: 0, irregulier: t < 100 } : { mix: col(t), load: 62e6 }) };
+  for (const [nom, f] of Object.entries(cas)) { const x = trio(1800, f); assert.ok(x.lent[0] > 5 && x.lent[0] < 260, `${nom} : ${x.lent.map(Math.round)}`); }
+});
+test('trois sorties, accroc juste avant une longue colonne légère : elle repasse à 60', () => {
+  const x = trio(1800, (i, t) => ({ mix: t < 30 ? 'a' : 'b', load: 62e6, pertes: i === 0 && t >= 27 && t < 27.3 ? 0.9 : 0 })); assert.ok(x.lent[0] > 2 && x.lent[0] < 30, String(x.lent));
+});
+test('trois sorties, contenu lourd mis en pause, même après dix minutes : pas de retour à 60 en pleine lecture à la reprise', () => {
+  for (const quoi of ['pertes', 'irregulier']) for (const [a, b] of [[100, 105], [700, 702], [700, 730]]) { const x = trio(900, (i, t) => ({ mix: 'lourd', load: 62e6, pause: t >= a && t < b, [quoi]: quoi === 'pertes' ? 0.3 : i === 0 && t >= 5 })), r = x.J.filter(y => !y[2]); assert.deepEqual(r, [], `${quoi}, pause de ${a} à ${b} s`); }
+});
+test('trois sorties, alerte donnée par un écran retour sans vidéo (chrono), murs en pause après dix minutes : pas de retour à 60', () => {
+  for (const [a, b] of [[700, 702], [700, 730]]) { const x = trio(900, (i, t) => (i === 2 ? { mix: 'chrono', load: 0, irregulier: t >= 5 } : { mix: 'lourd', load: 62e6, pause: t >= a && t < b })); assert.deepEqual(x.J.filter(y => !y[2]), [], `pause de ${a} à ${b} s`); }
+});
+test('trois sorties, petit clip en boucle à côté : l’alerte rapide marche quand même', () => {
+  const x = suite(20, t => ({ v: [{ pertes: t >= 5 ? 0.25 : 0 }, { id: 'logo', ahead: t % 2 < 1, fin: t % 2 >= 0.8, load: 1e6 }] })); assert.equal(x.J[0]?.w, 'premières images perdues'); assert.ok(x.J[0].t <= 7.2);
+});
+test('une alerte rapide n’efface pas une vraie saturation retenue dix minutes', () => {
+  const x = suite(60, t => ({ mix: t < 30 ? 'a' : t < 40 ? 'a2' : 'b', v: [{ load: t < 40 ? 62e6 : 249e6 }], pertes: t >= 5 && t < 5.3 ? 0.9 : 0 }), { init: c => c.limits.set(1, { load: 249e6, at: 0, forget: 600000 }) });
+  assert.equal(x.J.find(y => y.t > 38 && y.slow)?.w, 'charge déjà trop lourde', JSON.stringify(x.J));
+});

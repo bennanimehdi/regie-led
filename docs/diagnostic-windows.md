@@ -35,6 +35,7 @@ Dans `electron/main.js` et `electron/menu.js` :
 
 - **Affichage → Mode d'affichage** (redémarre la régie, réglage `gfx` de `reglages-bureau.json`) :
   Normal ; **A** = `--disable-direct-composition` ; **B** = `--use-angle=gl` ; **C** = `--disable-gpu-vsync`.
+  (Depuis le 25/12/2026, C est devenu le réglage normal quand la carte décode les vidéos : voir `electron/graphique.js`.)
 - **Sortie → Type de plein écran** (Windows) : plein écran du système, ou **fenêtre sans bordure** (`outFs: 'borderless'`).
 - Sous Windows, `--disable-features=CalculateNativeWinOcclusion` toujours actif.
 - `refitOutputs` : la sortie reprend la taille de l'écran quand sa résolution change.

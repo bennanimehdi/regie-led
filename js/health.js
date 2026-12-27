@@ -27,7 +27,9 @@ export function dropLevel(h) {
 /** Une seconde de mesure d'une sortie → { lvl, why, ref }. st = newHealth() de cette sortie ; hz = fréquence de l'écran (0 = inconnue). */
 export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDecodeBest = false }) {
   // Dessin allégé exprès (cadence.js) : 30 images/s est alors le rythme voulu, pas un ralentissement (ref sert aussi à la marge).
-  const slow = h.allege ? Math.min(60, slowRate(hz)) : 0;
+  const slow = h.allege ? Math.min(60, slowRate(hz, h.profond)) : 0;
+  // Fichier que cet ordinateur ne sait pas lire : à dire tout de suite, le clip demandé n'est pas sur le mur.
+  if (h.illisibles?.length) { st.n++; return { lvl: 'bad', ref: slow || 60, why: [`${h.illisibles.map(x => `« ${x} »`).join(', ')} : fichier illisible sur cet ordinateur, le clip n'est pas sur le mur`] }; }
   if (h.hidden) { st.last = []; st.n = 0; return { lvl: 'warn', why: ['fenêtre cachée ou réduite : l\'ordinateur la ralentit'], ref: 60 }; }
   if (++st.n <= OPENING) return { lvl: 'ok', why: ['ouverture : mesure en cours'], ref: slow || 60, opening: true };
   st.hist.push(fps); if (st.hist.length > 300) st.hist.shift();
@@ -48,14 +50,16 @@ export function outHealth(st, { fps = 0, h = {}, hz = 0, hwDecode = true, hwDeco
   let lvl = now === 'bad' && st.last.filter(x => x === 'bad').length < 2 ? 'warn' : now;
   if (lvl !== 'ok') {
     if (!h.videos && dl === 'ok' && !h.stuck?.length) why.push('aucune vidéo ne joue : le décodage des vidéos n\'y est pour rien');
-    // Conseillé seulement sur un PC à puce Intel seule : avec une NVIDIA (Lenovo, 24/12), ce menu fige toutes les vidéos.
+    // Conseillé seulement là où c'est le choix automatique (electron/decodage.js), et jamais après des arrêts répétés de la carte.
     else if (hwDecode === false && hwDecodeBest && (dl !== 'ok' || fps < ref * 0.85)) why.push('vidéos décodées par le processeur : essaie le menu Affichage → « Décoder les vidéos avec la carte graphique »');
     if (h.heavy?.length) why.push('vidéo plus grande que du 1080p : ' + h.heavy.join(', '));
   }
+  // Dernier recours du réglage fluide (cadence.js) : ce n'est pas un rythme normal, il faut le dire et dire quoi faire.
+  if (h.sature && !h.calme) { if (lvl === 'ok') lvl = 'warn'; why.push(`trop de vidéos en même temps pour la puce graphique : sorties ralenties à ${h.profond ? 15 : 30} images/s pour éviter un arrêt. Ferme une sortie qui montre tout le mur, ou mets moins de vidéos dans la colonne`); }
   if (hz >= 20 && hz < 50) { if (lvl === 'ok') lvl = 'warn'; why.push(`écran de sortie réglé à ${Math.round(hz)} Hz : passe-le à 60 Hz (Windows : Paramètres → Affichage → Affichage avancé)`); }
   const fast = [...new Set((h.vids || []).filter(v => (v.rate ?? 1) > 1 && v.drop > 0 && !v.bad).map(v => `« ${v.name} » (${String(v.rate).replace('.', ',')}×)`))];
   const info = [...(fast.length ? [`vidéo accélérée : ${fast.join(', ')} saute quelques images, c'est normal et sans danger pour le reste`] : []),
-    ...(h.allege ? [`dessin allégé exprès (${fps} images/s) : la puce Intel garde la place de décoder les vidéos`] : [])];
+    ...(h.calme ? ['écran retour sans vidéo : 15 images/s lui suffisent, la puce garde sa place pour le mur'] : h.allege && !h.sature ? [`dessin allégé exprès (${fps} images/s) : la puce Intel garde la place de décoder les vidéos`] : [])];
   return { lvl, why, ref, ...(info.length ? { info: info.join(' · ') } : {}) };
 }
 

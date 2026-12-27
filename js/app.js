@@ -1,11 +1,13 @@
 /* Régie LED — interface de régie (fenêtre de contrôle).
  * Principe : on modifie `show` (ce qui est enregistré) ou `live` (ce qui joue), puis commit() :
  * l'état part vers la fenêtre de sortie (BroadcastChannel) et le show est enregistré sur le serveur local. */
-import { ecoStep, MIRROR_CHANNEL } from './mirror.js';
+import { ecoStep, MIRROR_CHANNEL, MIRROR_ASK } from './mirror.js';
 import { newHealth, outHealth, machineHealth, dropLevel, realDrops } from './health.js';
 import { Engine } from './engine.js';
-import { Cadence, rendererOf, atRisk } from './cadence.js';
+import { Cadence, rendererOf, previewRisk } from './cadence.js';
+import { readableCodecs, unreadable, formatName, FORMAT_NAMES } from './formats.js';
 import * as M from './model.js';
+import { lu } from './lu.js';
 import { newMargin, marginStep } from './margin.js';
 import { initRemoteHost } from './remotehost.js';
 import { initMapping } from './mapping.js';
@@ -28,7 +30,7 @@ let show, live, media = [], sel = null, tab = 'regie';
 let eng = null, bc, mapping, outInfo = null, outSeen = 0, outWin = null, screens = null, camDevices = [];
 let outInfos = {};                        // sorties secondaires : id → dernier statut reçu ({...m, seen})
 let monOut = 'main', engOut2 = null;      // sortie affichée dans l'écran « Sortie » de la régie (aperçu d'une sortie secondaire via engOut2)
-let autoTimer = null, autoAt = 0, appVersion = 0, reloadAsked = 0, staleSeen = 0, staleTried = 0;
+let autoTimer = null, appVersion = 0, reloadAsked = 0, staleSeen = 0, staleTried = 0;
 // Mode Préparation : la grille agit sur un aperçu (prep) ; « Envoyer » le bascule vers la sortie (live).
 let prepOn = localStorage.getItem('regieLed.prep') !== '0', engPrep = null, prepCue = null;
 const prep = { layers: {}, blackout: false, test: false, cue: -1, beat0: Date.now() };
@@ -64,12 +66,12 @@ function clipLabel(c) {
 }
 
 /* ---------- synchronisation & enregistrement ---------- */
-let pushQueued = false, saveT = null, lsT = null;
+let pushQueued = false, saveT = null, lsT = null, unsaved = false, saving = false;      // unsaved : un changement du show attend d'être enregistré
 function commit(save = true) {
   const sc = M.sceneById(show, show.sceneId); if (sc) sc.cols = show.cols;     // le nb de colonnes de la scène suit la grille
   if (!pushQueued) { pushQueued = true; Promise.resolve().then(push); }
   if (save) {
-    $('#save-state').textContent = 'Enregistrement…';
+    unsaved = true; $('#save-state').textContent = 'Enregistrement…';
     clearTimeout(saveT); saveT = setTimeout(saveShow, 600);
   }
 }
@@ -84,42 +86,41 @@ function keepState() {
   try { localStorage.setItem('regieLed.state', JSON.stringify({ show, live, opt: optMap })); } catch { /* stockage plein : sans gravité */ }
 }
 // Régie rechargée ou fermée moins de 300 ms après un lancement : sans cela, elle oubliait ce qui était sur le mur (Lenovo, 24/12).
-addEventListener('pagehide', () => { if (lsT) keepState(); });
+// Et moins de 600 ms après une modification, celle-ci n'était pas encore sur le disque : elle est reprise de la copie locale à l'ouverture suivante.
+addEventListener('pagehide', () => {
+  const pending = unsaved || saving;                               // envoi en cours : rien ne dit encore qu'il est sur le disque
+  if (lsT || pending) keepState();
+  if (pending && !saveBlocked) try { if (!localStorage.getItem(UNSAVED_KEY)) localStorage.setItem(UNSAVED_KEY, 'vite'); } catch { /* stockage plein */ }
+});
 /** Show pas chargé depuis le serveur (lecture impossible) et aucune copie locale : on n'enregistre RIEN, pour ne jamais écraser le
  *  vrai show par un show vide. Levé dès qu'un enregistrement d'un show chargé correctement est possible (rechargement de la régie). */
 let saveBlocked = false;
 const UNSAVED_KEY = 'regieLed.unsaved';     // « 1 » tant que le dernier enregistrement a échoué : la copie locale est plus récente
+const REVS_KEY = 'regieLed.revs';           // dernier enregistrement réussi sur le disque, puis ceux tentés depuis : voir boot
+const revs = () => { try { const r = JSON.parse(localStorage.getItem(REVS_KEY)); return Array.isArray(r) ? r : null; } catch { return null; } };
+const setRevs = r => { try { localStorage.setItem(REVS_KEY, JSON.stringify([r[0], ...r.slice(1).slice(-19)])); } catch { /* stockage plein */ } };
+/** Garde une copie du show dans backups/ avant de le remplacer. Faux si elle n'a pas pu être écrite. */
+const keepCopy = async (s, motif) => { try { return (await fetch('/api/show/copie?motif=' + motif, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(s) }).then(r => lu(r, true))).ok; } catch { return false; } };
 async function saveShow() {
   if (saveBlocked) { $('#save-state').textContent = 'Non enregistré !'; return; }
   clearTimeout(saveT);
+  if (saving) { saveT = setTimeout(saveShow, 300); return; }       // disque lent : un seul enregistrement à la fois
+  saving = true; unsaved = false;                                  // un changement pendant l'envoi le remettra à vrai
+  const rev = show.rev = M.uid() + Date.now().toString(36); setRevs([...(revs() || []), rev]);
   try {
-    const r = await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(show) });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
-    $('#save-state').textContent = 'Enregistré';
+    const r = await fetch('/api/show', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(show) }).then(lu);
+    if (!r.ok) throw new Error((await r.json().catch(() => null))?.error || '');
+    setRevs([rev]); if (!unsaved) $('#save-state').textContent = 'Enregistré';
     try { localStorage.removeItem(UNSAVED_KEY); } catch { /* sans gravité */ }
-  } catch {
-    $('#save-state').textContent = 'Non enregistré !';
+  } catch (e) {
+    unsaved = true; $('#save-state').textContent = 'Non enregistré !';
     try { localStorage.setItem(UNSAVED_KEY, '1'); localStorage.setItem('regieLed.state', JSON.stringify({ show, live })); } catch { /* stockage plein */ }
-    toast('Impossible d\'enregistrer le show pour l\'instant : nouvel essai toutes les 5 secondes (ton travail est gardé dans la régie).', 'err');
+    toast('Impossible d\'enregistrer le show pour l\'instant : nouvel essai toutes les 5 secondes (ton travail est gardé dans la régie).' + (e instanceof TypeError || !e.message ? '' : ' ' + e.message), 'err');
     saveT = setTimeout(saveShow, 5000);                       // nouvel essai jusqu'à ce que le serveur réponde
-  }
+  } finally { saving = false; }
 }
 function restoreLive() {
-  const l = M.emptyLive();
-  try {
-    const s = JSON.parse(localStorage.getItem('regieLed.state'));
-    if (s?.live?.layers) {
-      l.sceneId = M.sceneById(show, s.live.sceneId) ? s.live.sceneId : show.sceneId;
-      for (const layer of M.layersFor(show, l)) {
-        const L = s.live.layers[layer.id];
-        if (L?.clipId && show.clips[L.clipId]) l.layers[layer.id] = { clipId: L.clipId, t0: +L.t0 || Date.now(), fade: L.fade, ...(L.tr ? { tr: L.tr } : {}), ...(L.pausedAt ? { pausedAt: +L.pausedAt } : {}), ...(L.at ? { at: +L.at } : {}) };
-      }
-      l.cue = Number.isInteger(s.live.cue) && s.live.cue < show.cues.length ? s.live.cue : -1;
-      l.mute = !!s.live.mute;                                // son coupé : il le reste après un rechargement
-      l.beat0 = +s.live.beat0 || l.beat0;
-    }
-  } catch { /* rien à reprendre */ }
-  return l;
+  try { return M.restoreLive(show, JSON.parse(localStorage.getItem('regieLed.state'))?.live); } catch { return M.emptyLive(); }   // rien à reprendre
 }
 
 /* ---------- actions de lecture ---------- */
@@ -160,7 +161,8 @@ function eject(layerId, fade) {
  *  Mode Préparation : retiré de la préparation (part au prochain « Envoyer ») ; s'il n'est qu'à la sortie, ou avec Maj, coupé directement à la sortie. */
 function stopClip(layerId, clipId, direct) {
   const onLive = clipOn(live.layers, layerId) === clipId, onPrep = prepOn && clipOn(prep.layers, layerId) === clipId;
-  if (!onLive && !onPrep) return;
+  // Case déplacée sur un autre calque pendant qu'il joue : on l'éteint là où il est vraiment.
+  if (!onLive && !onPrep) { const at = clipLive(clipId) || clipPrep(clipId); if (at && at !== layerId) stopClip(at, clipId, direct); return; }
   const now = Date.now();
   if (onPrep) prep.layers[layerId] = { clipId: null, t0: now };
   if (onLive && (!prepOn || direct || !onPrep)) { live.layers[layerId] = { clipId: null, t0: now }; commit(false); }
@@ -171,6 +173,11 @@ function syncPrep() {
   quickBefore.clear(); prep.layers = {}; prepCue = null;
   for (const l of show.layers) { const L = live.layers[l.id]; if (L?.clipId && show.clips[L.clipId]) prep.layers[l.id] = { ...L }; }
 }
+/** Le mur vient de changer sur ces calques : la préparation les suit, le reste de ce qui est préparé ne bouge pas. */
+function prepFollow(ids) {
+  if (!prepOn) return;
+  for (const id of ids) if (layerById(id)) { const L = live.layers[id]; if (L?.clipId && show.clips[L.clipId]) prep.layers[id] = { ...L }; else delete prep.layers[id]; }
+}
 function prepDiffers() { return show.layers.some(l => clipOn(prep.layers, l.id) !== clipOn(live.layers, l.id)); }
 /** « Envoyer » : ce qui est préparé passe à la sortie, avec le fondu de chaque calque. */
 function take() {
@@ -179,7 +186,8 @@ function take() {
   if (claimLive()) { n++; renderScenes(); }                              // changement de scène à la sortie
   for (const l of show.layers) {
     const want = clipOn(prep.layers, l.id), ok = want && show.clips[want] ? want : null;
-    if (ok === clipOn(live.layers, l.id) && !live.layers[l.id]?.pausedAt) continue;   // déjà à la sortie : on ne relance pas (sauf s'il attend, en pause)
+    const cur = live.layers[l.id];
+    if (ok === (cur?.clipId || null) && !(cur?.pausedAt && cur.pausedAt === cur.t0)) continue;   // déjà à la sortie : on ne relance pas, même mis en pause exprès (sauf s'il attend son départ)
     const f = show.take?.mode === 'cut' ? 0 : (show.take?.dur ?? prep.layers[l.id]?.fade);      // transition choisie sous le bouton « Envoyer »
     const tr = show.take?.mode && show.take.mode !== 'cut' && show.take.mode !== 'fade' ? show.take.mode : null;
     live.layers[l.id] = { clipId: ok, t0: now, ...(f != null ? { fade: f } : {}), ...(tr ? { tr } : {}) }; n++;
@@ -188,9 +196,9 @@ function take() {
   if (prepCue != null && show.cues[prepCue]) {
     const cue = show.cues[prepCue];
     clearAuto(); live.cue = prepCue;
-    if (cue.auto > 0) { autoAt = now + cue.auto * 1000; autoTimer = setTimeout(nextCue, cue.auto * 1000); }
+    if (cue.auto > 0) armAuto(now + cue.auto * 1000);
   }
-  prepCue = null;
+  prepCue = null; quickBefore.clear();
   if (!n) toast('La sortie affiche déjà ce qui est préparé.');
   commit(false); updatePlaying(); renderCues();
 }
@@ -221,15 +229,17 @@ function stopAll() {
  *  (sauf ceux réglés sur « Reste affiché »). `direct` : droit à la sortie, même en mode Préparation (Maj+clic). */
 function launchColumn(col, direct = false) {
   if (col < 0 || col >= show.cols) return;
-  if (!show.layers.some(l => show.cells[l.id][col])) return toast('La colonne ' + (col + 1) + ' est vide.');
+  if (!show.layers.some(l => show.cells[l.id][col])) { toast('La colonne ' + (col + 1) + ' est vide.'); return false; }
   const toLive = direct || !prepOn, dst = toLive ? live.layers : prep.layers, now = Date.now();
-  if (toLive) claimLive();
+  const moved = []; if (toLive) { claimLive(); prepCue = null; quickBefore.clear(); }
   for (const l of show.layers) {
     const id = show.cells[l.id][col];
     if (id) dst[l.id] = { clipId: id, t0: now };
     else if (dst[l.id]?.clipId && !l.keep) dst[l.id] = { clipId: null, t0: now };
+    else continue;
+    moved.push(l.id);
   }
-  if (toLive) { commit(false); if (prepOn) syncPrep(); renderScenes(); }
+  if (toLive) { commit(false); prepFollow(moved); renderScenes(); }
   updatePlaying();
 }
 /** « Noir » général : toutes les sorties ensemble, sans exception. */
@@ -253,23 +263,21 @@ function toggleAudioMute() {
   live.mute = !live.mute; commit(false); updateTop();
   toast(live.mute ? '🔇 Son de sortie coupé.' : '🔊 Son de sortie rétabli.');
 }
-const leftQuick = new Set();     // clips retirés d'une place rapide alors qu'ils étaient sur le mur : ils y restent jusqu'à leur remplacement
 function cleanup() {
-  for (const id of leftQuick) if (!clipLive(id) && !clipPrep(id)) leftQuick.delete(id);
-  M.pruneClips(show, leftQuick);
+  // Ce qui est sur le mur (ou préparé) reste, même retiré de sa case, de sa place ou de son calque : il part quand on le remplace ou qu'on l'arrête.
+  M.pruneClips(show, [...Object.values(live.layers), ...Object.values(prep.layers)].map(L => L?.clipId).filter(Boolean));
+  for (const id of Object.keys(window.__ledStreams)) if (!show.clips[id]) dropStream(id);
   for (const l of show.layers) { const L = live.layers[l.id]; if (L?.clipId && !show.clips[L.clipId]) live.layers[l.id] = { clipId: null, t0: Date.now() }; }
   for (const id of Object.keys(prep.layers)) { const P = prep.layers[id]; if (!layerById(id) || (P.clipId && !show.clips[P.clipId])) delete prep.layers[id]; }
   if (sel?.kind === 'clip' && !show.clips[sel.id]) sel = null;
 }
 
 /* ---------- pause / reprise / recommencer d'un clip en cours ---------- */
+/** Lectures en cours de ce clip : [état, à la sortie ?]. La sortie peut montrer une autre scène que celle ouverte : tous ses calques comptent. */
+const playsOf = clip => [...(prepOn ? Object.values(prep.layers).map(L => [L, false]) : []), ...Object.values(live.layers).map(L => [L, true])].filter(([L]) => L?.clipId === clip.id);
 /** Où joue ce clip, et s'il est en pause : {where:['préparation','sortie'], paused}. */
 function playState(clip) {
-  const where = [], Ls = [];
-  for (const l of show.layers) {
-    if (prepOn && prep.layers[l.id]?.clipId === clip.id) { where.push('préparation'); Ls.push(prep.layers[l.id]); }
-    if (live.layers[l.id]?.clipId === clip.id) { where.push('sortie'); Ls.push(live.layers[l.id]); }
-  }
+  const all = playsOf(clip), where = all.map(([, isLive]) => (isLive ? 'sortie' : 'préparation')), Ls = all.map(([L]) => L);
   return { where, paused: Ls.length > 0 && Ls.every(L => !!L.pausedAt) };
 }
 /** Pause ⇄ reprise : l'instant de pause est noté ; à la reprise, l'heure de lancement est décalée d'autant, donc tout reprend
@@ -278,10 +286,9 @@ function pauseToggle(clip) {
   const st = playState(clip);
   if (!st.where.length) return toast('Ce clip n\'est pas en cours : lance-le d\'abord.', 'err');
   const now = Date.now(); let liveTouched = false;
-  for (const l of show.layers) for (const [L, isLive] of [[prepOn ? prep.layers[l.id] : null, false], [live.layers[l.id], true]]) {
-    if (!L || L.clipId !== clip.id) continue;
+  for (const [L, isLive] of playsOf(clip)) {
     L.at ||= L.t0;                                       // l'instant du lancement reste : l'écran retour montre le clip lancé en dernier, pas repris en dernier
-    if (st.paused) { L.t0 += now - L.pausedAt; delete L.pausedAt; } else L.pausedAt = now;
+    if (st.paused) { L.t0 += now - L.pausedAt; delete L.pausedAt; } else L.pausedAt ||= now;      // déjà en pause d'un côté : son instant reste le bon
     if (isLive) liveTouched = true;
   }
   if (liveTouched) commit(false);
@@ -294,8 +301,7 @@ const hasClock = c => c && (c.type === 'video' || c.type === 'slideshow' || c.ty
  *  départ et reste figé jusqu'au prochain lancement ou envoi à la sortie. */
 function restartClip(clip) {
   const now = Date.now(), wait = clip.type === 'text' && clip.mode === 'countdown' && clip.hold !== false; let n = 0, liveTouched = false;
-  for (const l of show.layers) for (const [L, isLive] of [[prepOn ? prep.layers[l.id] : null, false], [live.layers[l.id], true]]) {
-    if (!L || L.clipId !== clip.id) continue;
+  for (const [L, isLive] of playsOf(clip)) {
     L.at ||= L.t0; L.t0 = now; if (wait) L.pausedAt = now; else delete L.pausedAt; n++; if (isLive) liveTouched = true;
   }
   if (!n) return toast('Ce clip n\'est pas en cours : lance-le d\'abord.', 'err');
@@ -305,7 +311,16 @@ function restartClip(clip) {
 }
 
 /* ---------- conducteur ---------- */
-function clearAuto() { clearTimeout(autoTimer); autoTimer = null; autoAt = 0; }
+function clearAuto() { clearTimeout(autoTimer); autoTimer = null; delete live.autoAt; }
+/** Suite automatique à l'heure `at`, gardée avec l'état du mur : un rechargement de la régie ne l'annule plus. */
+function armAuto(at) { clearAuto(); live.autoAt = at; autoTimer = setTimeout(nextCue, Math.max(0, at - Date.now())); }
+/** Au démarrage : la suite prévue reprend. Dépassée de plus de 10 s (régie fermée un moment), elle ne part pas toute seule : le mur changerait par surprise. */
+function resumeAuto() {
+  if (!live.autoAt) return;
+  if (Date.now() - live.autoAt < 10000) return armAuto(live.autoAt);
+  clearAuto(); commit(false);
+  toast('La suite automatique du conducteur aurait dû partir pendant que la régie était fermée : appuie sur « Suivant » pour continuer.', 'err');
+}
 /** Ouvre un autre conducteur. Rien ne change à l'écran : seule la liste de séquences (et sa position) change. */
 function switchConductor(id) {
   if (id === show.condId || !show.conductors.some(c => c.id === id)) return;
@@ -344,32 +359,47 @@ async function conductorAction(act) {
     cleanup(); commit(); renderCues();
   }
 }
+/** Ce qui joue maintenant, pour une séquence : l'aperçu en mode Préparation, sinon la sortie, qui peut montrer une autre scène que celle ouverte. */
+function playingNow() {
+  const sc = (!prepOn && M.sceneById(show, live.sceneId)) || M.sceneById(show, show.sceneId), layers = {};
+  for (const l of sc.layers) layers[l.id] = stage()[l.id]?.clipId || null;
+  return { layers, sceneId: sc.id };
+}
 function captureCue() {
-  const layers = {};
-  for (const l of show.layers) layers[l.id] = stage()[l.id]?.clipId || null;      // en mode Préparation : ce qui est dans l'aperçu
-  const cue = { id: M.uid(), name: 'Séquence ' + (show.cues.length + 1), layers, fade: 1, auto: 0, sceneId: show.sceneId };
+  const cue = { id: M.uid(), name: 'Séquence ' + (show.cues.length + 1), fade: 1, auto: 0, ...playingNow() };
   show.cues.push(cue);
   if (prepOn) prepCue = show.cues.length - 1; else live.cue = show.cues.length - 1;
   sel = { kind: 'cue', id: cue.id };
   commit(); renderCues(); renderInspector(); renderGrid();
   toast('Séquence ajoutée au conducteur');
 }
-function goCue(i) {
+/** ended = clip dont la fin déclenche cette séquence. */
+function goCue(i, ended) {
   const cue = show.cues[i];
   if (!cue) return;
   clearAuto();
   if (cue.sceneId && cue.sceneId !== show.sceneId && M.sceneById(show, cue.sceneId)) switchScene(cue.sceneId);   // la séquence appartient à une autre scène
+  if (Object.keys(cue.layers).length && !show.layers.some(l => l.id in cue.layers)) {      // sa scène a été supprimée : le mur ne bouge pas, on passe à la suite
+    live.cue = i; if (cue.auto > 0) armAuto(Date.now() + cue.auto * 1000); commit(false); renderCues();
+    toast(`« ${cue.name} » visait une scène supprimée : rien n'a changé à la sortie.`, 'err');
+    if (ended && !(cue.auto > 0)) nextCue(ended);                     // appelée par la fin d'une vidéo : personne d'autre ne ferait avancer le conducteur
+    return;
+  }
   claimLive(); renderScenes();
   live.cue = i;
-  const now = Date.now();
+  const now = Date.now(), moved = [];
   for (const l of show.layers) {
     if (!(l.id in cue.layers)) continue;
     const want = cue.layers[l.id] && show.clips[cue.layers[l.id]] ? cue.layers[l.id] : null;
-    if (want === (live.layers[l.id]?.clipId || null)) continue;        // déjà à l'écran : on ne relance pas
+    // Déjà à l'écran : on ne relance pas. Sauf un compte à rebours remis à zéro (il attend son départ), et la vidéo dont la fin vient d'appeler cette séquence :
+    // figée sur sa dernière image, elle ne finirait plus jamais et le conducteur s'arrêtait là (une séquence avec sa propre durée n'en a pas besoin).
+    const cur = live.layers[l.id], had = cur?.clipId || null;
+    if (want === had && !(cur?.pausedAt && cur.pausedAt === cur.t0) && !(want && want === ended && !(cue.auto > 0))) continue;
+    if (clipOn(prep.layers, l.id) === had) moved.push(l.id);          // autre chose y est préparé : la suite automatique ne l'efface pas
     live.layers[l.id] = { clipId: want, t0: now, fade: cue.fade };
   }
-  if (cue.auto > 0) { autoAt = now + cue.auto * 1000; autoTimer = setTimeout(nextCue, cue.auto * 1000); }
-  if (prepOn) syncPrep();
+  if (cue.auto > 0) armAuto(now + cue.auto * 1000);
+  prepFollow(moved);
   commit(false); updatePlaying(); renderCues();
 }
 /** Mode Préparation : charge une séquence dans l'aperçu, sans toucher à la sortie. */
@@ -387,7 +417,7 @@ function prepareCue(i) {
   prepCue = i;
   updatePlaying(); renderCues();
 }
-function nextCue() { if (live.cue + 1 < show.cues.length) goCue(live.cue + 1); else clearAuto(); }
+function nextCue(ended) { if (live.cue + 1 < show.cues.length) goCue(live.cue + 1, ended); else clearAuto(); }
 function prevCue() { if (live.cue > 0) goCue(live.cue - 1); }
 function cueSummary(cue) {
   const parts = [], sc = M.sceneById(show, cue.sceneId);
@@ -454,16 +484,19 @@ function showQuick(id, direct) {
   const clip = show.clips[id]; if (!clip) return false;
   const toLive = direct || !prepOn;
   // Le calque est choisi AVANT de toucher à la sortie : si la place est refusée, le mur ne doit pas bouger.
-  const plan = M.quickPlan(show, clip, !toLive ? prep.layers : live.sceneId === show.sceneId ? live.layers : {});
+  // Clip d'une seule zone alors qu'une autre scène est au mur : il s'ajoute à CETTE scène, les autres écrans ne bougent pas.
+  const zoned = show.slices.some(z => z.id === clip.zone), other = toLive && zoned && live.sceneId && live.sceneId !== show.sceneId && M.sceneById(show, live.sceneId);
+  if (toLive && prepOn && quickBefore.has(id)) unstageQuick(id);
+  const plan = M.quickPlan(show, clip, !toLive ? prep.layers : other || live.sceneId === show.sceneId ? live.layers : {}, other ? other.layers : show.layers);
   if (!plan) { toast('Aucun calque libre dans cette scène pour l\'afficher (calques masqués ou « Reste affiché »).', 'err'); return false; }
-  if (toLive) claimLive();
+  if (toLive && !other) { claimLive(); if (!zoned) prepCue = null; }      // logo d'un seul écran : la séquence préparée reste prête
   const now = Date.now(), dst = toLive ? live.layers : prep.layers;
   if (!toLive) quickBefore.set(id, Object.fromEntries([plan.layer, ...plan.stop].map(l => [l, dst[l]])));
   for (const lid of plan.stop) dst[lid] = { clipId: null, t0: now };
   dst[plan.layer] = { clipId: id, t0: now };
   // Une affiche sur toute l'image est là pour rester : la suite automatique du conducteur ne doit pas la remplacer quelques secondes après.
-  const auto = toLive && autoTimer && !show.slices.some(z => z.id === clip.zone); if (auto) clearAuto();
-  if (toLive) { commit(false); if (prepOn) syncPrep(); renderScenes(); }
+  const auto = toLive && autoTimer && !zoned; if (auto) clearAuto();
+  if (toLive) { commit(false); prepFollow([plan.layer, ...plan.stop]); renderScenes(); }
   updatePlaying();
   return auto ? ' (suite automatique du conducteur arrêtée)' : ' ';
 }
@@ -499,7 +532,6 @@ function moveQuick(clip, zone) {
 /** Range un clip dans une place. Une case de la grille est copiée (elle reste dans la grille) avec l'écran où elle s'affichait. */
 function setQuick(i, clip) {
   clip.zone ||= 'all';                                     // une place n'a pas de calque à elle : « Comme le calque » n'aurait pas de sens
-  if (clipLive(show.quick[i])) leftQuick.add(show.quick[i]);      // l'ancienne affiche est sur le mur : elle y reste
   show.clips[clip.id] = clip; show.quick[i] = clip.id;
   cleanup(); commit(); renderScenes(); renderInspector();
   toast(`« ${clipLabel(clip)} » est dans la place ${i + 1}.`);
@@ -539,7 +571,7 @@ function bindQuick() {
     const i = +q.dataset.quick, id = show.quick[i], act = e.target.closest('[data-act]')?.dataset.act;
     if (!id) return toast('Glisse ici une affiche ou une vidéo, depuis la médiathèque ou la grille.');
     if (act === 'quick-edit') { sel = { kind: 'clip', id }; renderGrid(); renderScenes(); renderInspector(); renderCues(); }
-    if (act === 'quick-del') { if (clipLive(show.quick[i])) { leftQuick.add(show.quick[i]); toast('Place vidée. L\'image reste sur le mur jusqu\'à ce que tu la remplaces (ou « Tout arrêter »).'); } show.quick[i] = null; cleanup(); commit(); renderScenes(); renderInspector(); updatePlaying(); }
+    if (act === 'quick-del') { if (clipLive(show.quick[i])) { toast('Place vidée. L\'image reste sur le mur jusqu\'à ce que tu la remplaces (ou « Tout arrêter »).'); } show.quick[i] = null; cleanup(); commit(); renderScenes(); renderInspector(); updatePlaying(); }
   });
   const ok = e => ['media', 'ppt', 'doc', 'cam', 'pool', 'cell'].some(t => e.dataTransfer.types.includes('application/x-led-' + t)) || e.dataTransfer.types.includes('Files');
   bar.addEventListener('dragover', e => {
@@ -584,8 +616,9 @@ function bindScenes() {
     }
     if (act === 'scene-del') {
       if (show.scenes.length <= 1) return toast('Il faut garder au moins une scène.', 'err');
-      if (!confirm(`Supprimer la scène « ${cur.name} » et sa grille ?` + (live.sceneId === cur.id ? '\n\nElle est à la sortie : le mur passera au noir.' : ''))) return;
+      if (!confirm(`Supprimer la scène « ${cur.name} » et sa grille ?` + (M.allCues(show).some(q => q.sceneId === cur.id) ? '\n\nDes séquences du conducteur la montrent : elles ne feront plus rien.' : '') + (live.sceneId === cur.id ? '\n\nElle est à la sortie : le mur passera au noir.' : ''))) return;
       const i = show.scenes.indexOf(cur); show.scenes.splice(i, 1);
+      show.keys = show.keys.filter(k => k.scene !== cur.id && !(k.action === 'scene' && k.target === cur.id));      // sans leur scène, ils agiraient sur n'importe laquelle
       for (const q of M.allCues(show)) if (q.sceneId === cur.id) q.sceneId = '';
       if (live.sceneId === cur.id) { live.layers = {}; live.sceneId = ''; commit(false); }
       show.sceneId = ''; switchScene(show.scenes[Math.max(0, i - 1)].id);
@@ -670,8 +703,8 @@ function docTurn(clip, how) {
 /** Clip « à pages » (document ou PowerPoint en direct) piloté par ← → : celui qui est à la sortie, sinon en préparation, sinon sélectionné. */
 function activePaged() {
   const paged = c => c && (c.ppt || c.type === 'doc');
-  const pick = layers => show.layers.map(l => show.clips[layers[l.id]?.clipId]).find(paged);
-  return pick(live.layers) || (prepOn && pick(prep.layers)) || (sel?.kind === 'clip' && paged(show.clips[sel.id]) ? show.clips[sel.id] : null);
+  const pick = (layers, list = show.layers) => list.map(l => show.clips[layers[l.id]?.clipId]).find(paged);
+  return pick(live.layers, M.layersFor(show, live)) || (prepOn && pick(prep.layers)) || (sel?.kind === 'clip' && paged(show.clips[sel.id]) ? show.clips[sel.id] : null);
 }
 /** Clip « PowerPoint en direct » pour un fichier gardé par la régie. Reprend la capture déjà choisie pour ce même fichier. */
 function pptClip(name) {
@@ -694,6 +727,18 @@ const DOC_RE = /\.(pdf|pptx?|ppsx?|docx?|xlsx?)$/i;
 
 /* ---------- fenêtre en direct & PowerPoint piloté ---------- */
 window.__ledStreams = {};                 // clipId → flux de la fenêtre capturée ; la sortie le relit directement ou par le relais
+/** Le clip lâche sa fenêtre capturée ; la capture ne s'arrête que si plus aucun clip ne la montre (les copies d'un clip la partagent). */
+function dropStream(id) {
+  const s = window.__ledStreams[id]; if (!s) return;
+  delete window.__ledStreams[id]; relay.reset(id);
+  if (!Object.values(window.__ledStreams).includes(s)) s.getTracks().forEach(t => t.stop());
+}
+/** Le clip montre ce flux ; quand la fenêtre se ferme, tous les clips qui la montraient la lâchent. */
+function setStream(id, s, ended) {
+  if (window.__ledStreams[id] !== s) dropStream(id);
+  window.__ledStreams[id] = s; relay.reset(id);
+  s.getVideoTracks()[0]?.addEventListener('ended', () => { for (const k of Object.keys(window.__ledStreams)) if (window.__ledStreams[k] === s) dropStream(k); ended(); });
+}
 const relay = startSender(id => window.__ledStreams[id]);
 const pptState = new Map();                    // fichier → {pos, total}
 /** Petite fenêtre de choix. Renvoie la valeur du bouton cliqué, ou null si on clique à côté. */
@@ -906,8 +951,7 @@ async function openCaptureModal() {
       const s = stream; stream = null;                       // le flux appartient maintenant au clip
       d.remove();
       addToPool(c, true);
-      window.__ledStreams[c.id]?.getTracks().forEach(t => t.stop()); window.__ledStreams[c.id] = s; relay.reset(c.id);
-      s.getVideoTracks()[0]?.addEventListener('ended', () => { if (window.__ledStreams[c.id] === s) { delete window.__ledStreams[c.id]; relay.reset(c.id); } renderLib(); });
+      setStream(c.id, s, renderLib);
       renderLib(); renderInspector();
       return toast('Fenêtre capturée, rangée dans la médiathèque (section « Éléments ») : glisse-la sur une case ou une forme.');
     }
@@ -924,20 +968,24 @@ async function openCaptureModal() {
       + '<option value="screen">Fenêtre ou écran de l\'ordinateur…</option>';
     if (!cams.length) setState('Aucune caméra ni carte de capture détectée. Branche-la, puis ↻ — ou choisis « Fenêtre ou écran ».', 'warn');
   }
+  let turn = 0;                                              // une autre source choisie, ou la fenêtre fermée, pendant l'ouverture : ce flux-là est refermé
   async function startStream() {
-    stopStream();
+    stopStream(); const mine = ++turn; let got = null;
     const id = srcSel.value, audio = q('#cap-audio').checked;
     if (!id) return setState('Choisis une source pour voir son image.');
     try {
-      if (id === 'screen') stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio, selfBrowserSurface: 'exclude' });
+      if (id === 'screen') got = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30 } }, audio, selfBrowserSurface: 'exclude' });
       else {
         const cam = devs.find(x => x.deviceId === id), mic = cam && devs.find(x => x.kind === 'audioinput' && x.groupId && x.groupId === cam.groupId);   // l'entrée audio de la même carte
-        stream = await navigator.mediaDevices.getUserMedia({
+        got = await navigator.mediaDevices.getUserMedia({
           video: { deviceId: { exact: id }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 30 } },
           audio: audio ? { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(mic ? { deviceId: { exact: mic.deviceId } } : {}) } : false,
         });
       }
+      if (mine !== turn || !d.isConnected) return got.getTracks().forEach(t => t.stop());
+      stream = got;
     } catch (e) {
+      if (mine !== turn) return;
       return setState(id === 'screen' ? 'Aucune fenêtre choisie.' : 'Impossible d\'ouvrir cette source : est-elle déjà utilisée par une autre application ? (' + (e.message || e) + ')', 'warn');
     }
     video.srcObject = stream; video.play().catch(() => {});
@@ -1033,15 +1081,9 @@ async function resumeCapture(clip) {
 }
 /** Associe un flux capturé au clip et montre tout de suite le clip (dans l'aperçu en mode Préparation). */
 function attachStream(clip, s) {
-  window.__ledStreams[clip.id]?.getTracks().forEach(t => t.stop());
-  window.__ledStreams[clip.id] = s;
+  setStream(clip.id, s, () => { if (sel?.kind === 'clip' && sel.id === clip.id) renderInspector(); attachLiveThumbs(); });
   const lab = s.getVideoTracks()[0]?.label || '';
   if (lab && clip.capLabel !== lab) { clip.capLabel = lab; commit(); }        // pour retrouver la même fenêtre à la reprise
-  s.getVideoTracks()[0]?.addEventListener('ended', () => {
-    if (window.__ledStreams[clip.id] === s) { delete window.__ledStreams[clip.id]; relay.reset(clip.id); }
-    if (sel?.kind === 'clip' && sel.id === clip.id) renderInspector();
-    attachLiveThumbs();
-  });
   relay.reset(clip.id);                    // la sortie redemande la nouvelle capture
   const onAir = Object.values(live.layers).some(L => L.clipId === clip.id);
   showClip(clip);
@@ -1070,8 +1112,8 @@ async function pptCmd(clip, act) {
 const pptLabel = clip => { const p = pptState.get(clip.ppt); return p?.total ? `Diapositive ${p.pos} / ${p.total}` : ''; };
 /** Clip PowerPoint actuellement à la sortie (sinon celui qu'on prépare ou qu'on a sélectionné) : c'est lui que pilotent ← →. */
 function activePpt() {
-  const pick = layers => show.layers.map(l => show.clips[layers[l.id]?.clipId]).find(c => c?.ppt);
-  return pick(live.layers) || (prepOn && pick(prep.layers)) || (sel?.kind === 'clip' && show.clips[sel.id]?.ppt ? show.clips[sel.id] : null);
+  const pick = (layers, list = show.layers) => list.map(l => show.clips[layers[l.id]?.clipId]).find(c => c?.ppt);
+  return pick(live.layers, M.layersFor(show, live)) || (prepOn && pick(prep.layers)) || (sel?.kind === 'clip' && show.clips[sel.id]?.ppt ? show.clips[sel.id] : null);
 }
 /** PowerPoint « en direct » : le serveur garde le fichier et lance le diaporama dans une fenêtre ; il reste à désigner cette fenêtre. */
 function importPptLive(file) {
@@ -1153,11 +1195,13 @@ async function uploadFiles(files) {
       if (DOC_RE.test(f.name)) {
         toast(/\.pdf$/i.test(f.name) ? `Lecture de « ${f.name} »…` : `Conversion de « ${f.name} »… L'application Office va s'ouvrir un instant ; cela peut prendre une minute.`, 'wait');
         docs.push(await importDoc(f));
-      } else done.push(await uploadOne(f, p => toast(`Import ${i + 1}/${files.length} — ${Math.round(p * 100)} %`)));
+      } else done.push(await uploadOne(f, p => toast(`Import ${i + 1}/${files.length} — ${Math.round(p * 100)} %`, 'wait')));
     } catch (e) { bad.push({ n: f.name, type: /non pris en charge/.test(e.message), msg: e.message }); toast(f.name + ' : ' + e.message, 'err'); }
   }
   addFiles([...done.map(d => d?.name), ...docs.map(d => d?.id && fileKeyDoc(d))]);
   await loadMedia(); renderLib();
+  const vids = done.filter(d => d?.name && media.find(m => m.name === d.name)?.type === 'video').map(d => d.name);
+  if (vids.length) fetch('/api/optimise', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ look: vids }) }).then(() => optSync()).catch(() => {});      // format lu tout de suite : prévenir à l'import, pas pendant le show
   const dups = done.filter(d => d?.dup).length, fresh = done.length - dups;
   if (done.length) toast((fresh ? (fresh > 1 ? fresh + ' médias importés' : 'Média importé') : '') + (dups ? `${fresh ? ' · ' : ''}${dups > 1 ? dups + ' fichiers étaient' : '1 fichier était'} déjà dans le dossier : réutilisé${dups > 1 ? 's' : ''}, pas de doublon` : ''));
   // Un document va dans la médiathèque (rien dans la grille) : on le pose ensuite où on veut, comme un média.
@@ -1211,6 +1255,7 @@ const thumbMedia = m => (m.type === 'image' ? `<img src="${esc(m.url)}" loading=
  * démarrer une vidéo). Maintenant : une image JPEG par (fichier, instant), fabriquée une vidéo à la fois, gardée en mémoire et dans
  * le cache du navigateur (elle survit au redémarrage ; elle est refaite si le fichier change de taille). */
 const vthumb = (src, t) => `<img class="vthumb" data-vsrc="${esc(src)}" data-t="${+t || 0}" draggable="false" alt="">`;
+const vthumbRetry = new Set();          // miniatures ratées (disque occupé, fichier en cours de copie) : un 2e essai, 20 s plus tard
 const vthumbMem = new Map(), vthumbWait = new Map(), vthumbQueue = [];   // clé → URL de l'image | 'err' ; clé → <img> en attente
 let vthumbBusy = 0;
 const vthumbCache = (async () => { try { return await caches.open('regie-vthumbs-v1'); } catch { return null; } })();
@@ -1248,7 +1293,7 @@ function vthumbApply(img) {
 function vthumbPump() {
   while (vthumbBusy < 1 && vthumbQueue.length) {                         // une seule vidéo à la fois : 1 connexion au plus
     const { src, t, k } = vthumbQueue.shift(); vthumbBusy++;
-    vthumbMake(src, t).then(u => vthumbMem.set(k, u), e => { vthumbMem.set(k, 'err'); console.warn(`Miniature impossible pour « ${decodeURIComponent(src.split('/').pop())} » : ${e.message}`); })
+    vthumbMake(src, t).then(u => vthumbMem.set(k, u), e => { vthumbMem.set(k, 'err'); if (!vthumbRetry.has(k)) { vthumbRetry.add(k); setTimeout(() => { vthumbMem.delete(k); for (const img of $$('img[data-vsrc]')) if (img.dataset.k === k) { img.classList.remove('vthumb-err'); vthumbHydrate(img); } }, 20000); } console.warn(`Miniature impossible pour « ${decodeURIComponent(src.split('/').pop())} » : ${e.message}`); })
       .finally(() => { vthumbBusy--; for (const img of vthumbWait.get(k) || []) vthumbApply(img); vthumbWait.delete(k); vthumbPump(); });
   }
 }
@@ -1340,7 +1385,7 @@ function attachLiveThumbs() {
     let s = camThumbStreams.get(key);
     if (!s) {
       s = navigator.mediaDevices.getUserMedia({ video: { ...(dev ? { deviceId: { exact: dev } } : {}), width: { ideal: 320 }, height: { ideal: 180 }, frameRate: { ideal: 15 } }, audio: false })
-        .then(st => { camThumbStreams.set(key, st); return st; })
+        .then(st => { camThumbStreams.set(key, st); st.getVideoTracks()[0]?.addEventListener('ended', () => { if (camThumbStreams.get(key) === st) camThumbStreams.delete(key); }); return st; })      // appareil débranché : la vignette repart quand il revient
         .catch(() => { camThumbStreams.delete(key); return null; });
       camThumbStreams.set(key, s);
     }
@@ -1386,6 +1431,7 @@ async function renameMedia(name) {
       if (c.src === m.url) { c.src = r.url; if (c.name === baseName(name)) c.name = nb; n++; }
       for (const it of c.items || []) if (it.src === m.url) { it.src = r.url; if (it.name === baseName(name)) it.name = nb; n++; }
     }
+    for (const o of show.outputs) if (o.idle?.src === m.url) { o.idle.src = r.url; if (o.idle.name === baseName(name)) o.idle.name = nb; n++; }      // affiche de repos d'un écran retour
     if (libSel.has(name)) { libSel.delete(name); libSel.add(r.name); }
     renameFileKey(name, r.name);
     await loadMedia(); renderLib();
@@ -1486,7 +1532,7 @@ function refreshLibSel() {
       <button class="btn sm danger" data-act="sel-del" title="${perShowFiles() ? 'Retirer les fichiers sélectionnés de ce show (touche Suppr) — ils restent sur l\'ordinateur' : 'Supprimer les fichiers sélectionnés (touche Suppr)'}">${perShowFiles() ? '✕ Retirer' : '🗑 Supprimer'}</button>
       <button class="x on" data-act="sel-clear" title="Désélectionner">✕</button></div>` : '';
 }
-const usedBy = url => Object.values(show.clips).filter(c => c.src === url || c.items?.some(i => i.src === url)).length;
+const usedBy = url => Object.values(show.clips).filter(c => c.src === url || c.items?.some(i => i.src === url)).length + show.outputs.filter(o => o.idle?.src === url).length;
 /** Retire (médiathèque par show) ou supprime (ancien show) tous les fichiers cochés : médias, documents et PowerPoint. */
 async function deleteSelection() {
   const keys = libOrder().filter(k => libSel.has(k));
@@ -1497,7 +1543,7 @@ async function deleteSelection() {
     + Object.values(show.clips).filter(c => (c.doc && docs.includes(c.doc)) || (c.ppt && ppts.includes(c.ppt))).length;
   const what = `ces ${keys.length} fichiers (${[names.length && names.length + ' média(s)', docs.length && docs.length + ' document(s)', ppts.length && ppts.length + ' PowerPoint'].filter(Boolean).join(', ')})`;
   if (perShowFiles()) {
-    if (!confirm(`Retirer ${what} de ce show ?` + (used ? `\n\n${used} clip(s) de la grille les utilisent et deviendront noirs.` : '') + '\n\nLes fichiers restent sur l\'ordinateur.')) return;
+    if (!confirm(`Retirer ${what} de ce show ?` + (used ? `\n\n${used} clip(s) de la grille les utilisent et continueront de marcher.` : '') + '\n\nLes fichiers restent sur l\'ordinateur.')) return;
     removeFiles(keys); libSel.clear(); renderLib();
     return toast(keys.length + ' fichiers retirés du show');
   }
@@ -1518,7 +1564,7 @@ async function deleteMedia(names) {
   const used = list.reduce((a, m) => a + usedBy(m.url), 0);
   const what = list.length === 1 ? `« ${list[0].name} »` : `ces ${list.length} fichiers`;
   if (perShowFiles()) {                                   // médiathèque par show : on retire du show, le fichier reste sur l'ordinateur
-    if (!confirm(`Retirer ${what} de ce show ?` + (used ? `\n\n${used} clip(s) de la grille les utilisent et deviendront noirs.` : '') + '\n\nLe fichier reste sur l\'ordinateur : « Importer → Fichiers déjà importés… » pour le reprendre ou le supprimer définitivement.')) return;
+    if (!confirm(`Retirer ${what} de ce show ?` + (used ? `\n\n${used} clip(s) de la grille les utilisent et continueront de marcher.` : '') + '\n\nLe fichier reste sur l\'ordinateur : « Importer → Fichiers déjà importés… » pour le reprendre ou le supprimer définitivement.')) return;
     for (const m of list) libSel.delete(m.name);
     removeFiles(list.map(m => m.name)); renderLib();
     return toast(list.length > 1 ? list.length + ' fichiers retirés du show' : 'Fichier retiré du show');
@@ -1539,13 +1585,24 @@ function optBadge(name) {
   if (f?.job === 'erreur') return ` · <b class="opt bad" title="${esc(f.error || '')} — l'original est utilisé, rien n'est perdu">⚠ non allégée</b>`;
   if (f?.url) return M.optCopyFits(f, show.comp) ? ` · <b class="opt ok" title="Lue en copie ${f.w}×${f.h} H.264, à la taille du mur (original ${f.ow}×${f.oh} gardé tel quel)">⚡ allégée ${Math.min(f.w, f.h)}p</b>` : ` · <b class="opt" title="La copie ${f.w}×${f.h} est trop petite pour ce mur : l'original est utilisé, une copie plus grande est en préparation">original</b>`;
   const h = optState.heavy?.find(x => x.name === name);
+  if (h && codecs && !codecs[h.codec]) return ` · <b class="opt bad" title="Cet ordinateur ne sait pas lire ce format : il faut une copie H.264 (préparée sortie fermée)">⚠ ${esc(formatName(h.codec))} non lu ici</b>`;
   if (h) return ` · <b class="opt warn" title="${h.w}×${h.h} ${esc(h.codec || '')} : plus lourde à lire que nécessaire pour ton mur. « Alléger » en bas de la médiathèque">lourde ${optWhy(h)}</b>`;
   return '';
 }
-const OPT_CODEC = { hevc: 'H.265', h265: 'H.265', prores: 'ProRes', vp9: 'VP9', vp8: 'VP8', av1: 'AV1', mpeg4: 'MPEG-4', mpeg2video: 'MPEG-2', mjpeg: 'MJPEG' };
+const OPT_CODEC = FORMAT_NAMES;
 /** Pourquoi une vidéo est lourde, en deux mots : sa taille (4K…) et/ou son format. */
 const optWhy = h => [Math.min(h.w, h.h) >= 2000 ? '4K' : Math.min(h.w, h.h) > 1200 ? h.w + '×' + h.h : '', h.codec && h.codec !== 'h264' ? OPT_CODEC[h.codec] || h.codec.toUpperCase() : ''].filter(Boolean).join(' ') || h.w + '×' + h.h;
 const optHeavyHere = () => (optState.heavy || []).filter(h => media.some(m => m.name === h.name));
+/* Formats que cet ordinateur ne lit pas (H.265 sans carte graphique, ProRes…) : la copie H.264 est lancée d'office, l'original n'est pas touché. */
+let codecs = null; const optTold = new Set();
+async function optRescue() {
+  codecs ||= readableCodecs(t => MediaSource.isTypeSupported(t));
+  const list = unreadable(optState.heavy, codecs, new Set(media.map(m => m.name))).filter(h => !optTold.has(h.name)); if (!list.length) return;
+  for (const h of list) optTold.add(h.name);
+  const names = list.map(h => `« ${h.name} » (${formatName(h.codec)})`).slice(0, 3).join(', ') + (list.length > 3 ? '…' : '');
+  toast(`${names} : cet ordinateur ne lit pas ce format. ${optState.available ? `Une copie lisible est préparée${optState.paused ? ' dès que la sortie sera fermée' : ''} ; l'original est gardé.` : 'Convertis le fichier en H.264 (MP4).'}`, 'err');
+  if (optState.available) await fetch('/api/optimise', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ add: list.map(h => h.name) }) }).catch(() => {});
+}
 function optFoot() {
   const n = optHeavyHere().length;
   return n ? `<button class="btn sm" data-act="opt-pick" title="Fabrique des copies à la taille du mur : les originaux sont gardés">⚡ Alléger ${n} vidéo${n > 1 ? 's' : ''} lourde${n > 1 ? 's' : ''}…</button>` : '';
@@ -1578,7 +1635,7 @@ async function optSync() {
     for (const [name, f] of Object.entries(optState.files || {})) {
       if (f.url && !f.job && prev.files?.[name]?.job && !optDone.has(name)) { optDone.add(name); toast(`⚡ « ${name} » allégée : ${f.w}×${f.h} (l'original est gardé). Elle sera utilisée au prochain lancement du clip.`); }
     }
-    optRebuild(); optRender();
+    optRebuild(); optRender(); await optRescue();
   } catch { /* serveur occupé : on réessaie au prochain tour */ }
 }
 /** « Alléger les vidéos lourdes… » : rien de coché au départ ; les originaux ne sont jamais modifiés. */
@@ -1621,7 +1678,8 @@ async function openExistingFiles() {
     }
     if (e.target.closest('[data-wipe]')) {
       if (!picked.length) return toast('Coche d\'abord un ou plusieurs fichiers.', 'err');
-      if (!confirm(`Supprimer définitivement ${picked.length === 1 ? '« ' + picked[0].label + ' »' : 'ces ' + picked.length + ' fichiers'} de l'ordinateur ?\n\nIls disparaîtront pour tous les shows. Cette action est irréversible (une source en direct est seulement oubliée : elle revient si on la réutilise).`)) return;
+      const used = picked.reduce((a, p) => a + (p.key.startsWith('doc:') ? Object.values(show.clips).filter(c => c.doc === p.key.slice(4)).length : p.key.startsWith('ppt:') ? Object.values(show.clips).filter(c => c.ppt === p.key.slice(4)).length : usedBy('/media/' + encodeURIComponent(p.key))), 0);
+      if (!confirm(`${used ? `⚠ ${used} clip(s) de CE show s'en servent encore : ils deviendront noirs.\n\n` : ''}Supprimer définitivement ${picked.length === 1 ? '« ' + picked[0].label + ' »' : 'ces ' + picked.length + ' fichiers'} de l'ordinateur ?\n\nIls disparaîtront pour tous les shows. Cette action est irréversible (une source en direct est seulement oubliée : elle revient si on la réutilise).`)) return;
       d.remove();
       const r = await Promise.allSettled(picked.map(p => p.del().then(x => { if (!x.ok) throw new Error(); })));
       const ko = r.filter(x => x.status === 'rejected').length;
@@ -1900,7 +1958,7 @@ function updatePlaying() {
   const pending = prepOn && prepDiffers();
   const tk = show.take || { mode: 'fade', dur: 0.5 }, cut = tk.mode === 'cut';
   const trName = (M.TRANSITIONS.find(t => t.id === tk.mode) || M.TRANSITIONS[0]).name, durTxt = String(tk.dur).replace('.', ',') + ' s';
-  $('#mon-side').innerHTML = `${prepOn ? `<button class="btn take${pending ? ' pending' : ''}" data-act="take" title="Envoie à la sortie ce qui est préparé (touche Entrée) — ${cut ? 'coupure franche' : trName.toLowerCase() + ', ' + durTxt}">Envoyer à la sortie ▶<small>Entrée · ${cut ? 'coupure' : esc(trName.toLowerCase()) + ' ' + durTxt}</small></button>
+  if (document.activeElement?.id !== 'tr-dur') $('#mon-side').innerHTML = `${prepOn ? `<button class="btn take${pending ? ' pending' : ''}" data-act="take" title="Envoie à la sortie ce qui est préparé (touche Entrée) — ${cut ? 'coupure franche' : trName.toLowerCase() + ', ' + durTxt}">Envoyer à la sortie ▶<small>Entrée · ${cut ? 'coupure' : esc(trName.toLowerCase()) + ' ' + durTxt}</small></button>
     <div class="take-tr"><select id="tr-mode" class="tr-mode" title="${esc((M.TRANSITIONS.find(t => t.id === tk.mode) || M.TRANSITIONS[0]).hint)}">${M.TRANSITIONS.map(t => `<option value="${t.id}"${tk.mode === t.id ? ' selected' : ''}>${esc(t.name)}</option>`).join('')}</select>
       <label class="tr-dur" title="Durée de la transition (secondes)"><input type="number" id="tr-dur" min="0" max="10" step="0.1" value="${tk.dur}"${cut ? ' disabled' : ''}> s</label></div>` : ''}
     <div class="mon-btns"><button class="btn sm" data-act="stop-all">■ Tout arrêter</button>
@@ -1915,7 +1973,7 @@ function renderOutSel() {
   if (!show.outputs.some(o => o.id === monOut)) monOut = 'main';
   sel2.hidden = show.outputs.length < 2;
   const html = show.outputs.map(o => `<option value="${esc(o.id)}"${o.id === monOut ? ' selected' : ''}>${esc(o.name)}</option>`).join('');
-  if (sel2.innerHTML !== html) sel2.innerHTML = html;
+  if (sel2.dataset.html !== html) { sel2.innerHTML = html; sel2.dataset.html = html; } else sel2.value = monOut;
   $('#mon-out .mon-label').textContent = monOut === 'main' ? 'Sortie' : 'Sortie · ' + M.outputById(show, monOut).name;
 }
 /** Barre Formes sous les écrans : masquée par défaut, affichée par la case « Formes » (mémorisé). */
@@ -2029,7 +2087,7 @@ function bindGrid() {
       commit(); renderGrid(); renderCues(); if (sel?.kind === 'layer') renderInspector();
       return;
     }
-    const cell = e.target.closest('.cell');
+    const cell = e.target.closest('.cell'), cells = show.cells;      // la grille visée : l'import peut durer, une autre scène s'ouvrir entre-temps
     if (!cell) return;
     e.preventDefault(); cell.classList.remove('over');
     const layerId = cell.dataset.layer, col = +cell.dataset.col;
@@ -2064,7 +2122,9 @@ function bindGrid() {
       const [m] = await uploadFiles(e.dataTransfer.files);
       if (m) clip = clipFromMedia(m);
     }
-    if (clip) { show.clips[clip.id] = clip; setCell(layerId, col, clip.id); sel = { kind: 'clip', id: clip.id }; }
+    const home = show.scenes.find(s => s.cells === cells);
+    if (clip && (!home || !cells[layerId] || col >= cells[layerId].length)) return toast('La case a disparu pendant l\'import : le fichier est dans la médiathèque.', 'err');
+    if (clip) { show.clips[clip.id] = clip; cells[layerId][col] = clip.id; sel = { kind: 'clip', id: clip.id }; }
     if (clip?.ppt) setTimeout(() => { if (show.clips[clip.id]) pptCmd(clip, 'open'); }, 0);      // lance (ou retrouve) son diaporama dans PowerPoint
     cleanup(); commit(); renderGrid(); renderInspector();
   });
@@ -2346,7 +2406,7 @@ function clipInspector(c) {
     h += fCheck('clip', 'sync', 'Suivre le tempo (BPM)', c.sync);
   }
   if (['video', 'camera', 'screen', 'slideshow'].includes(c.type)) {
-    const atOut = show.layers.some(l => live.layers[l.id]?.clipId === c.id);
+    const atOut = !!clipLive(c.id);
     const local = c.type === 'video' ? 'Aperçu (ici)' : c.type === 'camera' && c.audio ? 'Entrée (ici)' : c.type === 'screen' ? 'Capture (ici)' : '';
     h += `<h4>Niveau sonore</h4>
       ${local ? `<div class="vu-row"><span>${local}</span><i class="vu big" id="vu-in"><b></b></i><small id="vu-in-txt"></small></div>` : ''}
@@ -2415,6 +2475,7 @@ function renderInspector() {
   if (pv && c?.type === 'video') {
     pv.addEventListener('play', () => meterCtx());     // le vumètre de l'aperçu démarre avec la lecture
     const setStart = () => {
+      if (!pv.isConnected) return;                       // aperçu retiré (autre clip choisi) : cette pause n'est pas un réglage
       if (pv.ended || !isFinite(pv.currentTime)) return;
       const p = Math.round(pv.currentTime * 10) / 10;
       if (p === (+c.start || 0)) return;
@@ -2431,18 +2492,18 @@ function renderInspector() {
 // Niveaux mesurés dans la fenêtre de sortie (ce que le mur entend), reçus 10 fois par seconde : {clipId: {in, out}}.
 let levels = {}, levelsAt = 0, levelsRun = false;
 // Vumètre local du clip sélectionné : entrée audio d'une source en direct, ou son de l'aperçu vidéo.
-let localMeter = null, localStream = null, localTry = 0;
+let localMeter = null, localStream = null, localTry = 0, localTurn = 0;
 function stopLocalMeter() {
   localMeter?.dispose(); localMeter = null;
   localStream?.getTracks().forEach(t => t.stop()); localStream = null;
 }
 async function startLocalMeter(c) {
-  stopLocalMeter();
+  stopLocalMeter(); const mine = ++localTurn;
   if (c.type === 'camera' && c.audio) {
     const dev = c.audioDeviceId || audioInFor(c.deviceId)?.deviceId;
     try {
       const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(dev ? { deviceId: { exact: dev } } : {}) } });
-      if (sel?.kind !== 'clip' || sel.id !== c.id) return s.getTracks().forEach(t => t.stop());
+      if (mine !== localTurn || sel?.kind !== 'clip' || sel.id !== c.id) return s.getTracks().forEach(t => t.stop());
       localStream = s; localMeter = new Meter(s);
     } catch { const t = $('#vu-in-txt'); if (t) t.textContent = 'entrée indisponible'; }
   } else if (c.type === 'screen') {
@@ -2458,7 +2519,7 @@ function vuFrame() {
   const c = sel?.kind === 'clip' && show.clips[sel.id];
   const txt = $('#vu-out-txt');
   if (txt && c) {
-    const atOut = show.layers.some(l => live.layers[l.id]?.clipId === c.id), L = fresh ? levels[c.id] : null;
+    const atOut = !!clipLive(c.id), L = fresh ? levels[c.id] : null;
     const want = !atOut ? 'pas à la sortie' : !fresh ? 'fenêtre de sortie fermée' : !levelsRun ? 'clique une fois dans la fenêtre de sortie' : L && L.in < 0 ? 'pas de piste audio' : '';
     if (txt.textContent !== want) txt.textContent = want;
   }
@@ -2487,13 +2548,16 @@ function scopeObj(s) {
   return null;
 }
 function moveIn(arr, item, d) { const i = arr.indexOf(item), j = i + d; if (i < 0 || j < 0 || j >= arr.length) return false; arr.splice(i, 1); arr.splice(j, 0, item); return true; }
+/** Durées : appliquées une fois le nombre fini (Entrée ou sortie du champ). À chaque frappe, « 1 » de « 15 » terminait le compte à rebours ou le diaporama à l'antenne. */
+const WHOLE = new Set(['cdMin', 'dur', 'auto']);
 function bindInspector() {
   const el = $('#inspector');
   el.addEventListener('input', e => {
     const t = e.target, s = t.dataset.s, k = t.dataset.k, obj = s && scopeObj(s);
-    if (!obj) return;
+    if (!obj || (t.type === 'number' && WHOLE.has(k))) return;
     let v = t.type === 'checkbox' ? t.checked : (t.type === 'range' || t.type === 'number' || t.dataset.num) ? +t.value : t.value;
     if (typeof v === 'number' && !isFinite(v)) return;
+    if (s === 'clip' && k === 'speed' && !(obj.sync && obj.type === 'gen')) for (const [L] of playsOf(obj)) M.keepPlace(L, +obj.speed, v, Date.now());
     obj[k] = v;
     if (t.type === 'range') t.nextElementSibling.textContent = FMT[t.dataset.fmt](v);
     if (s === 'clip' && k === 'deviceId') obj.deviceLabel = t.selectedOptions?.[0]?.textContent || '';
@@ -2525,6 +2589,7 @@ function bindInspector() {
     }
     const t = e.target, s = t.dataset.s, k = t.dataset.k;
     if (!s) return;
+    if (t.type === 'number' && WHOLE.has(k)) { const o = scopeObj(s); if (!o) return; if (t.value.trim() !== '' && isFinite(+t.value)) o[k] = M.clamp(+t.value, t.min === '' ? 0 : +t.min, t.max === '' ? 1e6 : +t.max); t.value = o[k]; commit(); }
     if (s === 'clip' && k === 'kind' && t.value === 'lumiere') {             // passage en « Effets lumière » : réglages de départ
       const c = show.clips[sel?.id]; if (c) { Object.assign(c, L.lfxSettings('strobe')); if (/^Effet/.test(c.name)) c.name = 'Strobo'; commit(); }
     }
@@ -2599,7 +2664,7 @@ function bindInspector() {
     if (act === 'launch-sel' && clip) {
       if (show.quick.includes(clip.id)) return showQuick(clip.id, false);
       const lid = Object.keys(show.cells).find(id => show.cells[id].includes(clip.id)) || Object.keys(live.layers).find(id => live.layers[id]?.clipId === clip.id);
-      if (lid) launch(lid, clip.id);
+      if (lid && layerById(lid)) launch(lid, clip.id); else toast('Ce clip n\'est pas dans la grille ouverte : glisse-le d\'abord sur une case ou une forme.', 'err');
     }
     if (act === 'pause-toggle' && clip) return pauseToggle(clip);
     if (act === 'restart' && clip) return restartClip(clip);
@@ -2613,7 +2678,7 @@ function bindInspector() {
       if (act === 'vid-jump') {                                    // la vidéo en cours repart de cet instant : on recule son heure de lancement
         const rel = Math.max(0, pos - (+clip.start || 0)) / (+clip.speed || 1) * 1000, t0 = Date.now() - rel;   // la source se cale sur « maintenant − t0 »
         let n = 0;
-        for (const l of show.layers) for (const L of [prep.layers[l.id], live.layers[l.id]]) if (L?.clipId === clip.id) { L.at ||= L.t0; L.t0 = t0; n++; }
+        for (const [L] of playsOf(clip)) { L.at ||= L.t0; L.t0 = t0; if (L.pausedAt) L.pausedAt = Date.now(); n++; }      // en pause : elle montre cette image-là, toujours en pause
         if (n) { commit(false); toast(`Lecture reprise à ${fmtT(pos)}.`); } else { toast('Cette vidéo n\'est pas en cours de lecture.', 'err'); }
         return;
       }
@@ -2648,7 +2713,7 @@ function bindInspector() {
       if ((act === 'layer-up' && moveIn(show.layers, layer, 1)) || (act === 'layer-down' && moveIn(show.layers, layer, -1))) { commit(); renderGrid(); renderCues(); }
       if (act === 'layer-del') {
         if (show.layers.length <= 1) return toast('Il faut garder au moins un calque.', 'err');
-        if (!confirm(`Supprimer le calque « ${layer.name} » et ses clips ?`)) return;
+        if (!confirm(`Supprimer le calque « ${layer.name} » et ses clips ?` + (live.layers[layer.id]?.clipId ? '\n\nIl est à la sortie : ce qu\'il affiche disparaîtra du mur.' : ''))) return;
         show.layers.splice(show.layers.indexOf(layer), 1);
         delete show.cells[layer.id]; delete live.layers[layer.id]; delete prep.layers[layer.id];
         for (const q of M.allCues(show)) delete q.layers[layer.id];
@@ -2656,11 +2721,14 @@ function bindInspector() {
       }
     }
     if (cue) {
-      const cur = show.cues[live.cue];
-      const keep = () => { live.cue = cur ? show.cues.indexOf(cur) : -1; commit(); renderCues(); renderInspector(); };
+      const cur = show.cues[live.cue], staged = prepCue != null ? show.cues[prepCue] : null, at = show.cues.indexOf(cue);
+      const keep = () => {
+        live.cue = cur === cue && act === 'cue-del' ? at - 1 : cur ? show.cues.indexOf(cur) : -1;      // séquence en cours supprimée : « Suivant » lance celle d'après, pas la première
+        prepCue = staged && show.cues.includes(staged) ? show.cues.indexOf(staged) : null;
+        commit(); renderCues(); renderInspector(); };
       if ((act === 'cue-up' && moveIn(show.cues, cue, -1)) || (act === 'cue-down' && moveIn(show.cues, cue, 1))) keep();
-      if (act === 'cue-del') { show.cues.splice(show.cues.indexOf(cue), 1); sel = null; cleanup(); keep(); renderGrid(); }
-      if (act === 'cue-update') { for (const l of show.layers) cue.layers[l.id] = stage()[l.id]?.clipId || null; cleanup(); commit(); renderCues(); renderInspector(); toast('Séquence mise à jour'); }
+      if (act === 'cue-del') { if (cur === cue) clearAuto(); show.cues.splice(at, 1); sel = null; cleanup(); keep(); renderGrid(); }
+      if (act === 'cue-update') { Object.assign(cue, playingNow()); cleanup(); commit(); renderCues(); renderInspector(); toast('Séquence mise à jour'); }
       if (act === 'cue-go') goCue(show.cues.indexOf(cue));
     }
   });
@@ -2676,11 +2744,14 @@ function tap() {
   if (taps.length >= 2) { show.bpm = M.clamp(Math.round(600000 * (taps.length - 1) / (now - taps[0])) / 10, 20, 300); $('#bpm').value = show.bpm; commit(); }
   else commit(false);
 }
+let micBusy = false;
 async function toggleMic() {
+  if (micBusy) return;                                       // 2e clic pendant la demande d'accès : il ouvrirait un 2e micro, jamais refermé
   if (micOn) {
     micOn = false; micStream?.getTracks().forEach(t => t.stop()); micCtx?.close(); analyser = null;
     if (eng) eng.audio = 0.5; bc.postMessage({ t: 'audio', v: 0.5 });
   } else {
+    micBusy = true;
     try {
       micStream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
       micCtx = new AudioContext();
@@ -2688,6 +2759,7 @@ async function toggleMic() {
       micCtx.createMediaStreamSource(micStream).connect(analyser);
       micData = new Uint8Array(analyser.frequencyBinCount); micOn = true; micPeak = 0.1;
     } catch { toast('Accès au micro refusé : autorise-le dans le navigateur.', 'err'); }
+    micBusy = false;
   }
   updateTop();
 }
@@ -2859,7 +2931,8 @@ let previewLight = false, slowSecs = 0, lightSince = 0, lightCount = 0;
 function previewLoad() {
   if (document.visibilityState !== 'visible') { slowSecs = 0; return; }
   if (!previewLight) {
-    slowSecs = regieFps > 0 && regieFps < 45 ? slowSecs + 1 : 0;
+    const hz = +machine?.regieHz || 60;                       // écran à 30 Hz : 30 images/s y sont normales, pas un signe de fatigue
+    slowSecs = regieFps > 0 && regieFps < Math.min(45, hz * 0.75) ? slowSecs + 1 : 0;
     if (slowSecs >= 3) { previewLight = true; lightCount++; lightSince = Date.now(); jrAdd('apercus', { alleges: true, regie: regieFps }); }
   } else if (lightCount < 3 && Date.now() - lightSince > 60000) { previewLight = false; slowSecs = 0; jrAdd('apercus', { alleges: false }); }
 }
@@ -2867,7 +2940,8 @@ function healthUpdate() {
   regieFps = Math.round(regieFrames * 1000 / Math.max(1, performance.now() - regieFpsT)); regieFrames = 0; regieFpsT = performance.now();
   previewLoad();
   healthMachine();
-  const outs = show.outputs.map(o => ({ o, r: healthStep(o) })), mach = healthMachineLevel();
+  const outs = show.outputs.map(o => ({ o, r: healthStep(o) }));
+  const mach = healthMachineLevel();
   marginUpdate(outs);
   const low = margin && margin.level !== 'ok';                                  // marge faible : orange, même si tout est encore fluide
   const all = [...outs.filter(x => x.r).map(x => x.r.lvl), mach.lvl, low ? 'warn' : 'ok'], lvl = all.includes('bad') ? 'bad' : all.includes('warn') ? 'warn' : 'ok';
@@ -2921,7 +2995,7 @@ function jrFlush(beacon) {
   if (beacon && navigator.sendBeacon) { navigator.sendBeacon(url, new Blob([body], { type: 'text/plain' })); return; }
   if (jr.sending) { jr.q.unshift(...lines); return; }
   jr.sending = true;
-  return fetch(url, { method: 'POST', body, signal: AbortSignal.timeout?.(15000) }).then(r => { if (!r.ok) throw new Error(); jrSent(); })
+  return fetch(url, { method: 'POST', body, signal: AbortSignal.timeout?.(15000) }).then(r => { if (!lu(r, true).ok) throw new Error(); jrSent(); })
     .catch(() => jrFailed(lines)).finally(() => { jr.sending = false; });
 }
 /** Envoi raté (serveur occupé, disque verrouillé…) : les lignes reviennent dans la file au lieu d'être perdues, et l'échec est
@@ -2982,7 +3056,7 @@ function jrSample() {
     const inf = o.id === 'main' ? outInfo : outInfos[o.id];
     if (!outIsOpen(o.id) || !inf) continue;
     const h = inf.health || {};
-    outs[o.name || o.id] = { fps: inf.fps, ...(h.allege ? { allege: true } : {}), late: h.late, drop: h.dropped, perdues: h.lost, ...(h.stuck?.length ? { bloquees: h.stuck } : {}), max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${(v.rate ?? 1) !== 1 ? ' vitesse ' + v.rate : ''}${v.drop ? ' perd ' + v.drop : ''}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
+    outs[o.name || o.id] = { fps: inf.fps, ...(h.allege ? { allege: h.profond ? 15 : true } : {}), late: h.late, drop: h.dropped, perdues: h.lost, ...(h.stuck?.length ? { bloquees: h.stuck } : {}), max: h.maxMs, vid: h.videos, gpuMs: h.gpuMs, imgMs: h.workMs, vids: (h.vids || []).map(v => `${v.w}×${v.h}@${v.fps}${(v.rate ?? 1) !== 1 ? ' vitesse ' + v.rate : ''}${v.drop ? ' perd ' + v.drop : ''}${v.ahead != null ? ' avance ' + v.ahead : ''}`), heap: h.heap, ...(h.hidden ? { cachee: true } : {}), ...(h.heavy?.length ? { lourdes: h.heavy } : {}) };
   }
   const m = machine ? { cpu: machine.cpu, sysCpu: machine.sysCpu, gpuCpu: machine.gpuCpu, mem: machine.mem, chaleur: machine.thermal, ...(machine.onBattery != null ? { surBatterie: machine.onBattery } : {}), ...(machine.hwDecode != null ? { decodage: machine.hwDecode ? 'gpu' : 'cpu' } : {}), ...(machine.outHz ? { hz: machine.outHz } : {}) } : {};
   const b = jr.battery ? { batt: Math.round(jr.battery.level * 100), secteur: jr.battery.charging } : {};
@@ -3000,7 +3074,7 @@ function webglRenderer() {
  * Tout va dans data/problemes/<id>/ ; « Fichier à envoyer » (Santé) réunit journaux, problèmes et show dans un seul zip. */
 const PB_SECS = 8;
 let pb = null, pbList = [];              // pb = problème en cours d'enregistrement : { id, wait: [sorties attendues], photos, videos }
-const pbPut = (id, f, body) => fetch(`/api/probleme?id=${id}&f=${f}`, { method: 'POST', body }).then(x => { if (!x.ok) throw new Error('HTTP ' + x.status); });
+const pbPut = (id, f, body) => fetch(`/api/probleme?id=${id}&f=${f}`, { method: 'POST', body }).then(x => { if (!lu(x, true).ok) throw new Error('HTTP ' + x.status); });
 async function pbLoad() {
   try { pbList = await (await fetch('/api/probleme')).json(); } catch { pbList = []; }
   if (!$('#health-panel').hidden) renderHealthPanel();
@@ -3246,8 +3320,8 @@ function runKey(k, e) {
       return true;
     }
     (a === 'clip' ? launch : launchDirect)(lid, t); renderGrid(); renderInspector();
-  } else if (a === 'col') launchColumn(+t - 1, e?.shiftKey);
-  else if (a === 'coldirect') launchColumn(+t - 1, true);
+  } else if (a === 'col') { if (launchColumn(+t - 1, e?.shiftKey) === false) return true; }
+  else if (a === 'coldirect') { if (launchColumn(+t - 1, true) === false) return true; }
   else if (a === 'take') take();
   else if (a === 'next') nextCue();
   else if (a === 'prev') prevCue();
@@ -3275,15 +3349,35 @@ function runKey(k, e) {
   toast(`${keyLabel(k)} : ${what}${k.target ? ' — ' + keyTargetLabel(k) : ''}${sc}${where}`);
   return true;
 }
+/** Champ où l'on tape du texte ou un nombre : les touches lui appartiennent. Pas un curseur ni une case. */
+let lastField = null, lastKeyAt = 0, strayAt = 0;      // champ où l'on était en train de taper
+/** Un champ refait pendant la frappe (suite automatique, télécommande, écran branché) perd le curseur : la fin du mot devenait des raccourcis, B éteignait le mur. */
+function strayKey(e) {
+  const now = Date.now();
+  if (typing(e.target)) { lastField = /^(Enter|Escape|Tab)$/.test(e.key) ? null : e.target; lastKeyAt = now; strayAt = 0; return false; }
+  if (!lastField || lastField.isConnected || now - lastKeyAt > 1500) { lastField = null; return false; }
+  if (/^(Enter|Escape|Tab)$/.test(e.key)) { lastField = null; e.preventDefault(); return true; }
+  if (now - strayAt < 400 || !strayAt) lastKeyAt = now;      // frappe qui continue ; des appuis espacés sur B, eux, sont voulus
+  strayAt = now; e.preventDefault(); toast('Le champ s\'est refermé pendant que tu tapais : ces touches n\'ont rien fait. Clique de nouveau dans le champ.', 'err'); return true;
+}
+// Clic ailleurs : le champ rend sa valeur AVANT que le clic change la sélection et refasse le panneau, sinon elle était perdue.
+addEventListener('pointerdown', e => { lastField = null; const a = document.activeElement; if (a && a !== document.body && typing(a) && !a.contains(e.target)) a.blur(); }, true);
+const typing = el => !!el.closest?.('textarea, select, [contenteditable=true], input:not([type=range], [type=checkbox], [type=radio], [type=color], [type=file], [type=button])');
+let captureBtn = null, captureT = null;
+function captureEnd() { clearTimeout(captureT); captureBtn?.classList.remove('on'); captureBtn = null; keyCapture = null; }
+addEventListener('pointerdown', e => { if (keyCapture && !captureBtn?.contains(e.target)) captureEnd(); }, true);
+addEventListener('blur', captureEnd);
 let keyCapture = null;       // fonction appelée avec la prochaine touche pressée (assignation d'un raccourci)
 function captureKey(btn, cb) {
-  if (keyCapture) { keyCapture = null; btn?.classList.remove('on'); return; }
+  const same = keyCapture && captureBtn === btn; captureEnd();
+  if (same) return;                                          // 2e clic sur le même bouton : annulé
+  captureBtn = btn; captureT = setTimeout(captureEnd, 15000);  // oublié : la touche suivante, en plein show, ne doit pas devenir un raccourci
   btn?.classList.add('on');
   toast('Appuie sur la touche (ou combinaison) à utiliser… Échap pour annuler.');
   keyCapture = e => {
-    btn?.classList.remove('on');
-    if (e.code === 'Escape') return;
-    if (['ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight'].includes(e.code)) { btn?.classList.add('on'); return 'again'; }   // modificateur seul : on attend la touche
+    if (e.code === 'Escape') return captureEnd();
+    if (['ShiftLeft', 'ShiftRight', 'AltLeft', 'AltRight', 'MetaLeft', 'MetaRight', 'ControlLeft', 'ControlRight'].includes(e.code)) return;   // modificateur seul : on attend la touche
+    captureEnd();
     cb({ code: e.code, shift: e.shiftKey, alt: e.altKey, meta: e.metaKey || e.ctrlKey });
   };
 }
@@ -3495,14 +3589,24 @@ function bindTop() {
     }, 5000);
   });
   document.addEventListener('click', e => e.target.closest('button')?.blur());       // la barre d'espace reste au conducteur
+  // Curseur, case ou liste : une fois réglés à la souris, les touches reviennent à la régie (sinon Espace et B ne répondaient plus).
+  addEventListener('pointerup', e => { if (e.target.matches?.('input[type=range], input[type=checkbox], input[type=radio]')) setTimeout(() => e.target.blur(), 0); });
+  document.addEventListener('change', e => { if (e.target.matches('select, input[type=checkbox], input[type=radio]')) e.target.blur(); });
   // Fin d'un appui long. Sur Mac, une touche tenue avec ⌘ n'annonce pas son relâchement : celui de ⌘ en tient lieu.
   addEventListener('keyup', e => { if (hold && (e.code === hold.code || (hold.meta && (e.key === 'Meta' || e.key === 'Control')))) endHold(true); });
   addEventListener('blur', () => endHold(false));          // fenêtre quittée pendant l'appui : ne rien envoyer par surprise
   addEventListener('keydown', e => {
-    if (e.target.closest?.('input, textarea, select')) return;
+    if (strayKey(e)) return;
+    if (typing(e.target) || (!keyCapture && e.target.type === 'range' && /^(Arrow|Page|Home|End)/.test(e.key))) return;
+    const box = $$('.modal').at(-1);
+    if (box && !keyCapture) {                                // une question est affichée : seul « Noir » reste, et Échap la ferme
+      if (e.key === 'Escape') { e.preventDefault(); const no = box.querySelector('[data-close], [data-cancel]'); if (no) no.click(); else if (!box.lock) box.click(); }
+      else if ((e.key === 'b' || e.key === 'B') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleBlackout();
+      return;
+    }
     if (keyCapture) {                                        // assignation d'un raccourci : on prend cette touche
       e.preventDefault();
-      const cb = keyCapture; const r = cb(e); if (r !== 'again') keyCapture = null;
+      keyCapture(e);
       return;
     }
     if (Date.now() < pickingUntil) return;                 // le sélecteur de fenêtre est ouvert : les touches lui appartiennent
@@ -3510,15 +3614,17 @@ function bindTop() {
       if (e.key === 'Enter') { e.preventDefault(); return finishDraw(); }
       if (e.key === 'Escape') { e.preventDefault(); return cancelDraw(); }
       if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); drawing.pts.pop(); renderDraw(); return renderShapeBar(); }
+      if ((e.key === 'b' || e.key === 'B') && !e.repeat && !e.metaKey && !e.ctrlKey && !e.altKey) toggleBlackout();      // « Noir » marche toujours
       return;
     }
     const custom = keyFor(e);
-    if (custom) { e.preventDefault(); runKey(custom, e); return; }
+    if (custom) { e.preventDefault(); if (!e.repeat) runKey(custom, e); return; }      // touche gardée enfoncée : une seule action
     // ⌘ S (Mac) / Ctrl+S (Windows) : le clip sélectionné passe en « Étirer » ; une 2e fois, il revient à son remplissage d'avant.
-    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyS') { e.preventDefault(); return stretchToggle(); }
+    if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.code === 'KeyS') { e.preventDefault(); if (!e.repeat) stretchToggle(); return; }
     if (e.metaKey || e.ctrlKey) return;
     if (tab === 'mapping' && mapping.key(e)) return;
     if (e.altKey) return;
+    if (e.repeat && !/^(Arrow|Page)/.test(e.key)) { if (e.code === 'Space' || e.key === 'Enter') e.preventDefault(); return; }      // seules les pages et les flèches se répètent
     if (e.code === 'Space') { e.preventDefault(); nextCue(); }
     else if (e.key === 'Enter' && prepOn && tab === 'regie') { e.preventDefault(); take(); }
     else if (e.key === 'b' || e.key === 'B') toggleBlackout();
@@ -3691,8 +3797,9 @@ function mergeShapes() {
   z.shape = 'libre'; z.poly = norm(groups[0]); z.extra = groups.slice(1).map(norm);
   z.src = { x: x0, y: y0, w, h, rot: 0 }; clampZone(z);
   const at = Math.min(...zs.map(o => show.slices.indexOf(o)));
-  for (const o of zs) { for (const l of zoneLayers(o.id)) l.zone = z.id; show.slices.splice(show.slices.indexOf(o), 1); }   // rien n'est perdu : les calques suivent
+  for (const o of zs) show.slices.splice(show.slices.indexOf(o), 1);
   show.slices.splice(at, 0, z);
+  M.replaceZones(show, zs.map(o => o.id), z.id);                                // rien n'est perdu : calques, clips et sorties suivent, dans toutes les scènes
   if (!zoneLayers(z.id).length && show.layers.length < MAX_LAYERS) { const l = M.newLayer(z.name); l.zone = z.id; show.layers.push(l); show.cells[l.id] = Array(show.cols).fill(null); }
   zoneMulti.clear(); zoneSel = z.id; const l0 = zoneLayers(z.id)[0]; if (l0) sel = { kind: 'layer', id: l0.id };
   cleanup(); commit(); renderAll(); mapping?.select(z.id);
@@ -3716,7 +3823,7 @@ function splitShape() {
     show.slices.splice(at + i, 0, n); made.push(n);
   });
   show.slices.splice(show.slices.indexOf(z), 1);
-  for (const l of zoneLayers(z.id)) l.zone = made[0].id;                       // les calques restent sur le premier morceau
+  M.replaceZones(show, [z.id], made[0].id);                                     // les calques restent sur le premier morceau
   for (const n of made.slice(1)) if (show.layers.length < MAX_LAYERS) { const l = M.newLayer(n.name); l.zone = n.id; show.layers.push(l); show.cells[l.id] = Array(show.cols).fill(null); }
   zoneMulti.clear(); zoneSel = made[0].id; const l0 = zoneLayers(made[0].id)[0]; if (l0) sel = { kind: 'layer', id: l0.id };
   cleanup(); commit(); renderAll(); mapping?.select(made[0].id);
@@ -3870,20 +3977,27 @@ function bindDraw() {
   });
   document.addEventListener('dblclick', e => { if (onSvg(e)) { e.preventDefault(); if (drawing.pts.length >= 3) finishDraw(); } }, true);
 }
-function delShape() {
-  const z = zoneById(zoneSel);
+function delShape() { delZone(zoneById(zoneSel)); }
+/** Supprime une zone et ses calques, dans TOUTES les scènes (Régie et Mapping passent par ici). */
+function delZone(z) {
   if (!z) return;
-  const ls = zoneLayers(z.id);
-  if (!confirm(`Supprimer la forme « ${z.name} »` + (ls.length ? ' et son calque (avec ses clips) ?' : ' ?'))) return;
+  const hit = show.scenes.map(sc => ({ sc, ls: sc.layers.filter(l => l.zone === z.id) })).filter(x => x.ls.length), others = hit.filter(x => x.sc.id !== show.sceneId);
+  const air = Object.keys(live.layers).filter(id => live.layers[id]?.clipId && (hit.some(x => x.ls.some(l => l.id === id)) || show.clips[live.layers[id].clipId]?.zone === z.id));
+  if (!confirm(`Supprimer la forme « ${z.name} »` + (hit.length ? ' et son calque (avec ses clips) ?' : ' ?')
+    + (others.length ? `\n\nElle sert aussi dans : ${others.map(x => x.sc.name).join(', ')}. Ses calques y seront supprimés.` : '')
+    + (air.length ? '\n\nElle est à la sortie : ce qu\'elle affiche disparaîtra du mur.' : ''))) return;
   show.slices.splice(show.slices.indexOf(z), 1);
   if (!show.slices.length) show.slices.push(M.newSlice(show, 'Écran principal'));
-  for (const l of ls) {
-    if (show.layers.length <= 1) { l.zone = ''; continue; }
-    show.layers.splice(show.layers.indexOf(l), 1);
-    delete show.cells[l.id]; delete live.layers[l.id]; delete prep.layers[l.id];
+  for (const id of air) live.layers[id] = { clipId: null, t0: Date.now() };          // sinon son clip passerait sur toute l'image
+  for (const [id, P] of Object.entries(prep.layers)) if (show.clips[P?.clipId]?.zone === z.id) delete prep.layers[id];
+  for (const { sc, ls } of hit) for (const l of ls) {
+    if (sc.layers.length <= 1) continue;                                              // il faut au moins un calque : il passe sur toute l'image
+    sc.layers.splice(sc.layers.indexOf(l), 1);
+    delete sc.cells[l.id]; delete live.layers[l.id]; delete prep.layers[l.id];
     for (const q of M.allCues(show)) delete q.layers[l.id];
   }
-  zoneSel = null;
+  M.replaceZones(show, [z.id]);
+  zoneSel = null; zoneMulti.delete(z.id);
   if (sel?.kind === 'layer' && !layerById(sel.id)) sel = null;
   cleanup(); commit(); renderAll(); mapping?.select(null);
 }
@@ -4052,7 +4166,7 @@ function bindShapes() {
     }
     clampZone(z); commit(); renderShapes(); mapping?.refresh(false);
   });
-  addEventListener('pointerup', () => { if (zDrag) { zDrag = null; refreshViewRect(); } });
+  for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => { if (zDrag) { zDrag = null; refreshViewRect(); } });
   addEventListener('resize', () => { renderShapes(); fitTop(); });
   const droppable = e => ['application/x-led-media', 'application/x-led-ppt', 'application/x-led-doc', 'application/x-led-cam', 'application/x-led-pool', 'Files'].some(t => e.dataTransfer.types.includes(t));
   mon.addEventListener('dragover', e => {
@@ -4077,6 +4191,7 @@ function bindShapes() {
     let names = []; try { names = list ? JSON.parse(list) : []; } catch { names = []; }
     if (names.length > 1) return dropOnZone(z, slideshowFromMedia(mediaByNames(names)));      // plusieurs fichiers : un diaporama
     const m = name ? media.find(x => x.name === name) : (await uploadFiles(e.dataTransfer.files))[0];
+    if (m && !show.slices.includes(z)) return toast('La forme a disparu pendant l\'import : le fichier est dans la médiathèque.', 'err');
     if (m) dropOnZone(z, clipFromMedia(m));
   });
   const inBar = e => e.target.closest?.('[data-shapebar]');
@@ -4357,6 +4472,7 @@ async function storageAction(act) {
     const url = n => '/media/' + encodeURIComponent(n); let n = 0;
     for (const [drop, keep] of Object.entries(r.map || {})) {
       for (const c of Object.values(show.clips)) { if (c.src === url(drop)) { c.src = url(keep); n++; } for (const it of c.items || []) if (it.src === url(drop)) { it.src = url(keep); n++; } }
+      for (const o of show.outputs) if (o.idle?.src === url(drop)) { o.idle.src = url(keep); n++; }
       if (Array.isArray(show.files)) { show.files = show.files.map(f => (f === drop ? keep : f)).filter((f, i, a) => a.indexOf(f) === i); }
     }
     if (n || Object.keys(r.map || {}).length) commit();
@@ -4364,7 +4480,7 @@ async function storageAction(act) {
     return toast(`${Object.keys(r.map || {}).length} doublon(s) supprimé(s), ${fmtMo(r.freed || 0)} libérés.`);
   }
   if (act === 'storage-clean') {
-    const dry = await (await fetch(`/api/storage/clean?days=${cleanDays}&dry=1`, { method: 'POST' })).json();
+    const dry = await (await fetch(`/api/storage/clean?days=${cleanDays}&dry=1`, { method: 'POST' })).json(); if (dry.error) return toast(dry.error, 'err');
     if (!dry.files?.length) return toast('Rien à nettoyer.');
     if (!confirm(`Mettre à la corbeille ${dry.files.length} fichier(s) inutilisé(s) depuis plus de ${cleanDays} jours (${fmtMo(dry.freed)}) ?\n\n${dry.files.slice(0, 12).map(f => '• ' + f.name).join('\n')}${dry.files.length > 12 ? '\n…' : ''}\n\nIls restent récupérables dans la corbeille de l'ordinateur.`)) return;
     const r = await (await fetch(`/api/storage/clean?days=${cleanDays}`, { method: 'POST' })).json();
@@ -4409,9 +4525,10 @@ function bindSettings() {
     if (act === 'export' || act === 'saveas') return saveShowAs();
     if (act === 'import') $('#import-input').click();
     if (act === 'new') {
-      if (!confirm('Créer un nouveau show vide ? Le show actuel sera remplacé — enregistre-le d\'abord (« Enregistrer sous… ») si tu veux le garder.')) return;
+      if (!wallOk() || !confirm('Créer un nouveau show vide ? Le show actuel sera remplacé — enregistre-le d\'abord (« Enregistrer sous… ») si tu veux le garder.')) return;
       const n = await askText('Nom du nouveau show', 'Nouveau show', { max: 60, ok: 'Créer' });
       if (n === null) return;
+      if (!await keepForChange()) return;
       replaceShow(M.emptyShow((n || 'Nouveau show').trim().slice(0, 60) || 'Nouveau show'));
       toast('Show vide créé : un calque, aucune source, médiathèque vide. « ＋ Importer » pour tes fichiers (ou « Fichiers déjà importés… »).');
     }
@@ -4451,8 +4568,11 @@ function bindSettings() {
     if (!f) return;
     try {
       const data = JSON.parse(await f.text());
-      if (!Array.isArray(data?.layers)) throw new Error('format');
-      replaceShow(M.normalizeShow(data)); toast('Show importé');
+      if (!Array.isArray(data?.layers) || !(data.layers.length || data.scenes?.some?.(s => s?.layers?.length))) throw new Error('format');
+      const next = M.normalizeShow(data);
+      if (!wallOk()) return;
+      if (!await keepForChange()) return;
+      replaceShow(next); toast('Show importé. Le précédent est gardé dans le dossier « backups ».');
     } catch { toast('Ce fichier n\'est pas un show Régie LED valide.', 'err'); }
   });
 }
@@ -4474,9 +4594,16 @@ async function saveShowAs() {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   toast(`Show enregistré dans les téléchargements : « ${file} ».`);
 }
+/** Un autre show vide le mur : on le demande d'abord s'il montre quelque chose. */
+const wallOk = () => !Object.values(live.layers).some(L => L?.clipId) || confirm('Des clips sont à la sortie : le mur deviendra vide.\n\nChanger de show quand même ?');
+/** Le show ouvert est gardé avant d'être remplacé : ses derniers changements n'existaient sinon plus nulle part. */
+async function keepForChange() { return await keepCopy(show, 'remplace') || confirm('Le show actuel n\'a pas pu être gardé de côté (disque plein ou dossier bloqué).\n\nLe remplacer quand même ? Ses derniers changements seront perdus.'); }
 function replaceShow(s) {
-  show = s; live = M.emptyLive(); live.sceneId = show.sceneId; sel = null; clearAuto(); prep.layers = {}; prepCue = null;
-  zoneSel = null; drawing = null; zoneMulti.clear(); libSel.clear(); filterFiles(); stage3d?.reset();
+  const old = live; clearAuto();
+  show = s; live = M.emptyLive(); live.sceneId = show.sceneId; sel = null;
+  live.mute = old.mute; live.blackout = old.blackout; live.dark = Object.fromEntries(Object.entries(old.dark || {}).filter(([id]) => show.outputs.some(o => o.id === id)));      // son coupé et noir restent : un changement de show ne rallume rien
+  prep.layers = {}; prepCue = null;
+  zoneSel = null; drawing = null; zoneMulti.clear(); libSel.clear(); cleanup(); filterFiles(); stage3d?.reset();
   commit(); renderAll(); setTab(tab);
 }
 
@@ -4522,24 +4649,28 @@ function pptKeepParked(now) {
  * l'image envoyée par la sortie ; la régie ne décode plus les mêmes vidéos en double. Si elle n'arrive plus, retour au calcul habituel. */
 let mirrorN = 0;
 async function mirrorGet(e) {
-  if (!ecoWas || !e.data?.blob || !eng) return;
+  if (!ecoWas || !e.data?.px || !eng) return;
   const n = ++mirrorN;
   try {
-    const img = await createImageBitmap(e.data.blob, { imageOrientation: 'flipY' });      // retournée à sa création : WebGL ignore UNPACK_FLIP_Y pour une ImageBitmap
+    const img = await createImageBitmap(new ImageData(new Uint8ClampedArray(e.data.px), e.data.w, e.data.h), { imageOrientation: 'flipY' });      // retournée à sa création : WebGL ignore UNPACK_FLIP_Y pour une ImageBitmap
     if (n !== mirrorN || !ecoWas) return img.close();
     eng.mirror?.img?.close(); eng.mirror = { img, at: performance.now() };
   } catch { /* image suivante */ }
 }
-let mirrorBc = null, mirrorAsk = 0, ecoWas = false; const ecoSt = { since: 0 };
+/** Windows, vidéos décodées par la carte graphique : chaque vidéo ouverte pour l'aperçu y prend la place d'une vidéo du mur. Ailleurs l'aperçu garde son
+ *  ancien fonctionnement (Mac, 30 vidéos : la sortie tombait de 120 à 100 dessins par seconde avec des aperçus en sommeil). */
+const decodersMatter = () => window.regieDesktop?.platform === 'win32' && (machine?.hwDecode ?? window.regieDesktop.hwDecode) !== false;
+let durs = {};                                       // durée des vidéos du mur, dite par la sortie (barre de progression sans ouvrir le fichier)
+let mirrorBc = null, mirrorAskBc = null, mirrorAsk = 0, ecoWas = false; const ecoSt = { since: 0 };
 function mirrorUse(t) {
   if (!eng) return false;
   let px = 0;
   for (const e of eng.sources.values()) if (e.src.v && !e.src.stream && !e.src.idle) px += e.src.v.videoWidth * e.src.v.videoHeight;
-  const eco = ecoStep(ecoSt, { open: outAlive('main') && !outInfo?.health?.hidden, px }, t);
+  const eco = ecoStep(ecoSt, { open: outAlive('main') && !outInfo?.health?.hidden, px, weak: decodersMatter() }, t);
   if (eco !== ecoWas) { ecoWas = eco; jrAdd('miroir', { actif: eco }); }
-  if (!eco) { eng.mirror = null; return false; }
-  if (!mirrorBc) { mirrorBc = new BroadcastChannel(MIRROR_CHANNEL); mirrorBc.onmessage = mirrorGet; }
-  if (t - mirrorAsk > 1000) { mirrorAsk = t; mirrorBc.postMessage({ ask: true }); }
+  if (!eco) { eng.mirror?.img?.close(); eng.mirror = null; return false; }
+  if (!mirrorBc) { mirrorBc = new BroadcastChannel(MIRROR_CHANNEL); mirrorBc.onmessage = mirrorGet; mirrorAskBc = new BroadcastChannel(MIRROR_ASK); }
+  if (t - mirrorAsk > 1000) { mirrorAsk = t; mirrorAskBc.postMessage({ ask: true }); }
   return eng.mirrorOn(t);
 }
 /* PC à puce Intel : tant qu'une sortie joue une vidéo, la régie dessine aussi à 30/s, pour laisser la puce décoder (cadence.js).
@@ -4554,7 +4685,8 @@ function loop(t) {
   if (show) refreshViewRect();
   const skip = previewLight && (drawn & 1);           // aperçus allégés : une image sur deux
   const mir = mirrorUse(t), still = previewLight || mir;                              // … et vidéos figées dans les aperçus, ou image reçue du mur
-  for (const e of [eng, engPrep, engOut2]) if (e) e.stillVideos = still;
+  for (const e of [eng, engPrep, engOut2]) if (e) { e.gated = decodersMatter(); e.stillVideos = e === eng ? still : previewLight || (mir && ecoSt.heavy); }      // Préparation : figée seulement si la scène est lourde
+  if (eng) eng.asleep = mir && decodersMatter() && tab !== 'outputs' ? durs : null;      // aperçu servi par le mur : ses vidéos ne sont même pas ouvertes (sources.js)
   document.body.classList.toggle('apercus-figes', previewLight && !mir);
   const fige = e => mir && !!e && [...e.sources.values()].some(x => x.src.stilled);      // Préparation et sorties secondaires ne reçoivent pas l'image du mur
   document.body.classList.toggle('prep-figee', prepOn && fige(engPrep)); document.body.classList.toggle('sortie2-figee', monOut !== 'main' && fige(engOut2));
@@ -4614,38 +4746,48 @@ function loop(t) {
       el.querySelector('.c-bar i').style.width = p == null ? '0' : (p * 100).toFixed(1) + '%';
     }
     const a = $('#cue-auto');
-    if (a) a.textContent = autoAt ? 'Suite automatique dans ' + Math.max(0, Math.ceil((autoAt - Date.now()) / 1000)) + ' s' : '';
+    if (a) a.textContent = live.autoAt ? 'Suite automatique dans ' + Math.max(0, Math.ceil((live.autoAt - Date.now()) / 1000)) + ' s' : '';
   }
 }
 
 function renderAll() { renderLib(); renderScenes(); renderGrid(); renderCues(); renderInspector(); updateTop(); renderShapeBar(); renderShapes(); if (tab === 'mapping') mapping?.render(); if (tab === 'scene3d') stage3d?.render(); }
 
 async function boot() {
-  let data = null, readOk = false;
-  try { const r = await fetch('/api/show'); if (r.ok) { data = await r.json(); readOk = true; } } catch { /* serveur injoignable */ }
+  let data = null, readOk = false, secours = '';
+  try { const r = await fetch('/api/show'); if (r.ok) { data = await r.json(); readOk = true; secours = decodeURIComponent(r.headers.get('X-Regie-Secours') || ''); } } catch { /* serveur injoignable */ }
   // Copie locale (gardée à chaque modification) : prise si le show n'a pas pu être lu, ou si le dernier enregistrement avait échoué.
-  let local = null, unsaved = false;
-  try { local = JSON.parse(localStorage.getItem('regieLed.state'))?.show || null; unsaved = localStorage.getItem(UNSAVED_KEY) === '1'; } catch { /* pas de copie */ }
-  if (local && (!readOk || unsaved)) {
+  let local = null, late = null;
+  try { local = JSON.parse(localStorage.getItem('regieLed.state'))?.show || null; late = localStorage.getItem(UNSAVED_KEY); } catch { /* pas de copie */ }
+  // Le disque a été enregistré depuis par une autre régie (autre port, donc autre copie locale) ou remplacé à la main : il est plus récent. La copie locale est gardée à part, jamais remise par-dessus.
+  const mine = revs(), older = readOk && !secours && local && late && data && mine && !mine.includes(data.rev || '');
+  if (older) { const ecartee = local; try { localStorage.setItem('regieLed.ecarte', JSON.stringify(ecartee)); } catch { /* stockage plein */ } setTimeout(async () => {
+    const ok = await keepCopy(ecartee, 'ecarte'); if (ok) try { localStorage.removeItem('regieLed.ecarte'); } catch { /* sans gravité */ }
+    toast('Le show sur le disque est plus récent que la copie de la régie : c\'est lui qui est ouvert.' + (ok ? ' La copie est gardée dans le dossier « backups ».' : ' La copie n\'a pas pu être écrite sur le disque : elle reste dans la régie, nouvel essai à la prochaine ouverture.'), 'err'); }, 800); try { localStorage.removeItem(UNSAVED_KEY); } catch { /* sans gravité */ } }
+  else if (readOk) try { const e = JSON.parse(localStorage.getItem('regieLed.ecarte')); if (e) keepCopy(e, 'ecarte').then(ok => { if (ok) localStorage.removeItem('regieLed.ecarte'); }); } catch { /* rien à reprendre */ }
+  if (local && !older && (!readOk || late)) {
     data = local;
-    setTimeout(() => toast(readOk ? 'Show repris depuis la copie de la régie : ses dernières modifications n\'avaient pas pu être enregistrées. Enregistrement en cours.' : 'Le show n\'a pas pu être lu sur le disque : repris depuis la copie de la régie.', 'err'), 800);
+    if (!readOk || late === '1') setTimeout(() => toast(readOk ? 'Show repris depuis la copie de la régie : ses dernières modifications n\'avaient pas pu être enregistrées. Enregistrement en cours.' : 'Le show n\'a pas pu être lu sur le disque : repris depuis la copie de la régie.', 'err'), 800);
     if (readOk) setTimeout(saveShow, 1500);                  // le serveur répond : la copie récente y est réenregistrée
   } else if (!readOk) {
     saveBlocked = true;                                      // ni show lisible ni copie : surtout ne rien écraser
     setTimeout(() => toast('Le show n\'a pas pu être lu (serveur local injoignable ou fichier verrouillé). Rien ne sera enregistré : relance la régie.', 'err'), 800);
   }
-  show = M.normalizeShow(data);
+  if (secours && data !== local) setTimeout(() => toast(`Le fichier du show était abîmé : reprise de la dernière sauvegarde lisible (${secours}). Vérifie tes derniers changements.`, 'err'), 800);
+  show = M.normalizeShow(data); if (readOk && data !== local) setRevs([show.rev]);
   live = restoreLive();
+  const regieId = M.uid();
   bc = new BroadcastChannel('regie-led');
   bc.onmessage = e => {
     const m = e.data;
-    if (m.t === 'status' || m.t === 'lecture') cadence.other(m.out || 'main', performance.now(), m.joue); else if (m.t === 'bye') cadence.other(m.out || 'main', null);
+    if (m.t === 'status' || m.t === 'lecture') cadence.other(m.out || 'main', performance.now(), m.joue, m.lent); else if (m.t === 'bye') cadence.other(m.out || 'main', null);
     if (m.t === 'hello') push();
+    else if (m.t === 'regie') { if (m.neuf) bc.postMessage({ t: 'regie', id: regieId }); if (m.id !== regieId) toast('⚠ Une autre régie est ouverte (deux onglets ?). Elles se contredisent : ferme l\'une des deux.', 'err'); }
     else if (m.t === 'probleme-photos' || m.t === 'probleme-video' || m.t === 'probleme-fin') pbAnswer(m);
     else if (m.t === 'levels') { levels = m.l || {}; levelsAt = Date.now(); levelsRun = !!m.run; }
     else if (m.t === 'status' && m.out && m.out !== 'main') { outInfos[m.out] = { ...m, seen: Date.now() }; jrOutEvents(m); }
     else if (m.t === 'bye' && m.out && m.out !== 'main') { delete outInfos[m.out]; }
     else if (m.t === 'status') {
+      durs = m.durs || {};
       outInfo = m; outSeen = Date.now(); jrOutEvents(m);
       // Fenêtre de sortie restée sur un code trop ancien pour se recharger seule : la régie la recharge elle-même si elle peut l'atteindre.
       if (m.v === undefined) {
@@ -4661,12 +4803,20 @@ async function boot() {
     eng = new Engine({ role: 'preview', maxW: 960 });
     eng.videoUrl = optUrl;
     eng.audio = 0.5;
-    cadence = new Cadence(atRisk(rendererOf(eng.gl), window.regieDesktop));
-    eng.onEnded = clipId => { if (live.cue >= 0 && Object.values(live.layers).some(L => L.clipId === clipId)) nextCue(); };
+    cadence = new Cadence(previewRisk(rendererOf(eng.gl), window.regieDesktop), { previews: true });
+    // Carte graphique jamais rendue à la régie : aperçus noirs et conducteur sans suite. Elle se recharge (le mur continue), sauf si elle fournit une
+    // fenêtre capturée, qui disparaîtrait du mur.
+    eng.canvas.addEventListener('webglcontextlost', () => setTimeout(() => {
+      if (!eng.lost) return;
+      const capture = Object.values(window.__ledStreams || {}).some(s => s?.active), last = +sessionStorage.getItem('relanceRegie') || 0;
+      if (capture || Date.now() - last < 60000) { toast('Les aperçus se sont arrêtés (carte graphique). Le mur continue ; recharge la régie dès que possible.', 'err'); return; }
+      sessionStorage.setItem('relanceRegie', Date.now()); location.reload();
+    }, 8000));
+    eng.onEnded = clipId => { if (live.cue >= 0 && Object.values(live.layers).some(L => L.clipId === clipId)) nextCue(clipId); };
   } catch (e) { toast(e.message, 'err'); }
   mapping = initMapping({
     root: $('#view-mapping'), show: () => show, live: () => live, out: () => (Date.now() - outSeen < 2600 ? outInfo : null),
-    commit, drawView: (view, cv) => drawView(view, cv), toast, refresh: () => { updatePlaying(); }, addLayerForZone, layersOfZone: id => show.layers.filter(l => l.zone === id).map(l => l.name),
+    commit, delZone, drawView: (view, cv) => drawView(view, cv), toast, refresh: () => { updatePlaying(); }, addLayerForZone, layersOfZone: id => show.layers.filter(l => l.zone === id).map(l => l.name),
     zoneSel: () => zoneSel, selectZone, syncQuad, toggleQuad, quadMove, quadCorner, zonePoint: M.zonePoint, shapeBar: () => { renderShapeBar(); if (drawing) renderDraw(); }, squarify,
     multi: id => zoneMulti.has(id), toggleMulti, snapOn: () => snapOn, snapMove, snapEdges, localGroups, setVertex, insertVertex, deleteVertex, afterEdit: () => { renderShapes(); },
   });
@@ -4681,15 +4831,17 @@ async function boot() {
     fetch('/api/diag?who=regie', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
       at: new Date().toISOString(), v: appVersion, prep: prepOn, streams, rtc: relay.states(),
       live: Object.fromEntries(show.layers.map(l => [l.name, show.clips[live.layers[l.id]?.clipId]?.name || ''])), out: Date.now() - outSeen < 2600 ? outInfo : null,
-      outputs: show.outputs.map(o => ({ id: o.id, name: o.name, mode: o.mode, hidden: o.hidden.length, open: outIsOpen(o.id) })) }) }).catch(() => {});
+      outputs: show.outputs.map(o => ({ id: o.id, name: o.name, mode: o.mode, hidden: o.hidden.length, open: outIsOpen(o.id) })) }) }).then(r => lu(r, true)).catch(() => {});
   }, 3000);
   listCams(false).then(() => { for (const c of camKnown) c.seen = camDevices.some(d => d.deviceId === c.deviceId); saveCams(); if (camDevices.some(d => d.label)) renderLib(); });   // sources déjà autorisées : liste à jour sans rien demander
   bindTop(); bindLib(); bindGrid(); bindCues(); bindInspector(); bindSettings(); bindShapes(); bindScenes(); bindQuick(); bindOutputsView();
   renderAll();
   $('#save-state').textContent = data ? 'Enregistré' : '';
   push();
+  bc.postMessage({ t: 'regie', id: regieId, neuf: true });
   bc.postMessage({ t: 'audio', v: 0.5 });
   loadScreens(false);
+  resumeAuto();
   setPrep(prepOn);
   requestAnimationFrame(loop);
   remoteHost = initRemoteHost({ state: remoteState, order: remoteOrder, thumbOf: remoteThumb, toast, log: o => jrAdd('telecommande', o), panel: () => $('#remote-panel') });

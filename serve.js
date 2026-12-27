@@ -10,12 +10,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
 import { pipeline } from 'node:stream/promises';
+import { Readable } from 'node:stream';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { createRequire } from 'node:module';
 import { createOptimiser } from './optimise.js';
+import { writeSafe, createQueue, replaceDir, renameSafe } from './fichiers.js';
 import { createDiagnostic, PB_ID, PB_FILE } from './diagnostic.js';
 import { createRemote } from './remote.js';
+import { bytes, planOf } from './morceaux.js';
 
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
@@ -46,10 +49,13 @@ const send = (res, code, body, type = 'application/json; charset=utf-8') => {
 function fsMessage(e, dir) {
   const code = e?.code || '';
   if (process.platform === 'win32' && /ENOENT|EPERM|EACCES/.test(code)) return `Windows empêche la régie d'écrire dans « ${dir} ». Ouvre Sécurité Windows → Protection contre les virus et menaces → Protection contre les ransomwares → « Autoriser une application » et ajoute Régie LED (ou désactive l'accès contrôlé aux dossiers), puis relance la régie. (${code})`;
-  if (/ENOSPC/.test(code)) return 'Le disque est plein : libère de la place puis réessaie.';
+  if (/ENOSPC|EDQUOT/.test(code)) return 'Le disque est plein : libère de la place puis réessaie.';
   if (/EACCES|EPERM/.test(code)) return `Écriture refusée dans « ${dir} » : vérifie les autorisations de ce dossier. (${code})`;
   return String(e?.message || e);
 }
+
+/** Coupe un nom sans casser un emoji en deux : la moitié restante faisait échouer toute adresse construite avec lui, et la régie ne s'ouvrait plus. */
+const cutName = (s, n) => [...String(s).toWellFormed()].slice(0, n).join('').trim();
 
 /** Nom de fichier sûr : jamais de chemin, jamais de fichier caché. */
 function safeName(raw) {
@@ -68,24 +74,30 @@ async function serveFile(req, res, file, cache) {
   try { st = await fsp.stat(file); } catch { return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8'); }
   if (!st.isFile()) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
   const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
-  const head = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': cache ? 'max-age=3600' : 'no-store' };
+  // Images et pages : redemandées à chaque fois, mais renvoyées seulement si elles ont changé (un PDF corrigé restait affiché dans son ancienne version).
+  const still = cache && /^image\//.test(type), tag = `"${st.size.toString(36)}-${Math.round(st.mtimeMs).toString(36)}"`;
+  const head = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': still ? 'no-cache' : cache ? 'max-age=3600' : 'no-store', ...(still ? { ETag: tag } : {}) };
+  if (still && req.headers['if-none-match'] === tag) { res.writeHead(304, head); return res.end(); }
+  // Vidéo « en morceaux » : envoyée avec le sommaire qui lui manque (morceaux.js). Le fichier, lui, ne change pas.
+  const plan = /^video\/(mp4|quicktime)$/.test(type) ? await planOf(file, st) : null, size = plan ? plan.size : st.size;
+  const from = (start, end) => (plan ? Readable.from(bytes(file, plan, start, end), { objectMode: false }) : size ? fs.createReadStream(file, { start, end }) : Readable.from([]));
   const m = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range || '');
   if (m && (m[1] || m[2])) {
-    let start = m[1] ? +m[1] : Math.max(0, st.size - +m[2]);
-    let end = m[1] && m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
+    let start = m[1] ? +m[1] : Math.max(0, size - +m[2]);
+    let end = m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
     // Vidéo / son demandés « jusqu'à la fin » : on répond par morceaux de 4 Mo. Sinon la réponse durait toute la lecture (le
     // lecteur lit au rythme de la vidéo) et gardait une des 6 connexions que Chromium ouvre vers le serveur : avec 6 vidéos en
     // cours (sortie + aperçus de la régie), la vidéo suivante du mur attendait sa place plus de 12 s (saccades de 3 à 6 s).
     // Le lecteur demande simplement le morceau suivant ; chaque requête rend sa connexion en quelques millisecondes.
     if (m[1] && !m[2] && /^(video|audio)\//.test(type)) end = Math.min(end, start + RANGE_CHUNK - 1);
-    if (start > end || start >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}` }); return res.end(); }
-    res.writeHead(206, { ...head, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    if (start > end || start >= size) { res.writeHead(416, { 'Content-Range': `bytes */${size}` }); return res.end(); }
+    res.writeHead(206, { ...head, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
     if (req.method === 'HEAD') return res.end();
-    return streamTo(fs.createReadStream(file, { start, end }), res);
+    return streamTo(from(start, end), res);
   }
-  res.writeHead(200, { ...head, 'Content-Length': st.size });
+  res.writeHead(200, { ...head, 'Content-Length': size });
   if (req.method === 'HEAD') return res.end();
-  return streamTo(fs.createReadStream(file), res);
+  return streamTo(from(0, size - 1), res);
 }
 /** Envoie un fichier et le referme dans TOUS les cas. Avec .pipe(), un fichier dont la lecture était interrompue par le lecteur
  *  vidéo (il interrompt ses requêtes sans cesse : recherche, boucle) restait ouvert ; au bout de quelques minutes de vidéos en
@@ -96,7 +108,7 @@ function streamTo(rs, res) {
 /** Reçoit le corps d'une requête dans un fichier ; si l'envoi est interrompu, le fichier est refermé (pas de fuite). */
 async function receiveTo(req, file) {
   try { await pipeline(req, fs.createWriteStream(file)); }
-  catch (e) { throw req.aborted || e.code === 'ERR_STREAM_PREMATURE_CLOSE' ? new Error('envoi interrompu') : e; }
+  catch (e) { throw /^(ENOSPC|EDQUOT|EPERM|EACCES|EBUSY|EIO|EMFILE|ENOENT)$/.test(e.code || '') || !(req.aborted || e.code === 'ERR_STREAM_PREMATURE_CLOSE') ? e : new Error('envoi interrompu'); }      // disque plein : la requête est coupée PAR l'erreur, ce n'est pas elle la cause
 }
 
 function readBody(req, limit = 20 * 1024 * 1024) {
@@ -105,12 +117,13 @@ function readBody(req, limit = 20 * 1024 * 1024) {
     req.on('data', c => { n += c.length; if (n > limit) { reject(new Error('trop gros')); req.destroy(); } else chunks.push(c); });
     req.on('end', () => resolve(Buffer.concat(chunks)));
     req.on('error', reject);
+    req.on('close', () => { if (!req.complete) reject(new Error('envoi interrompu')); });      // sans cela, un envoi coupé bloquait les enregistrements suivants
   });
 }
 
 function run(cmd, args, timeout, env) {
   return new Promise((resolve, reject) => {
-    execFile(cmd, args, { timeout, maxBuffer: 4 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (err, stdout, stderr) => {
+    execFile(cmd, args, { windowsHide: true, timeout, maxBuffer: 4 * 1024 * 1024, ...(env ? { env: { ...process.env, ...env } } : {}) }, (err, stdout, stderr) => {
       if (err) { err.stderr = String(stderr || ''); reject(err); } else resolve(String(stdout).trim());
     });
   });
@@ -148,6 +161,37 @@ export function startServer(opts = {}) {
   fs.mkdirSync(MEDIA, { recursive: true });
   fs.mkdirSync(BACKUPS, { recursive: true });
 
+  const showTurn = createQueue(), mediaTurn = createQueue(), docTurn = createQueue();
+  const readable = buf => { try { const v = JSON.parse(buf.toString('utf8')); return v === null || typeof v === 'object'; } catch { return false; } };
+  let abimeKept = false, showOk = null;                                           // null : pas encore vérifié depuis le démarrage ; ensuite, ce que nous avons écrit est bon
+  /** true, false (abîmé), ou null : pas lisible en ce moment (tenu par un autre programme), donc pas jugé. */
+  const showValid = async () => {
+    for (let i = 0; showOk === null && i < 4; i++) {
+      try { showOk = readable(await fsp.readFile(SHOW)); } catch (e) { if (e.code === 'ENOENT') return null; await new Promise(r => setTimeout(r, 80)); }
+    }
+    return showOk;
+  };
+  /** Dernière sauvegarde qui se relit : l'enregistrement précédent, sinon la plus récente des copies datées. */
+  async function lastGoodShow() {
+    const dated = (await fsp.readdir(BACKUPS).catch(() => [])).filter(f => /^show-.*\.json$/.test(f)).sort().reverse();
+    for (const f of [SHOW + '.bak', ...dated.map(x => path.join(BACKUPS, x))]) { const buf = await fsp.readFile(f).catch(() => null); if (buf?.length > 4 && readable(buf)) return { name: path.basename(f), buf }; }
+    return null;
+  }
+  /** Le show tel que la régie le lirait (sauvegarde comprise). sure = false : il existe mais rien n'est lisible, on ne sait donc pas de quels fichiers il se sert. */
+  async function currentShow() {
+    let buf = null, missing = false; try { buf = await showTurn(() => fsp.readFile(SHOW)); } catch (e) { missing = e.code === 'ENOENT'; if (!missing) return { show: null, sure: false }; }
+    const isShow = b => { const v = JSON.parse(b.toString('utf8')); return !!v && (Array.isArray(v.layers) || Array.isArray(v.scenes)); };      // « null » se lit, mais ne dit pas quels fichiers servent
+    if (buf && readable(buf) && isShow(buf)) return { show: JSON.parse(buf.toString('utf8')), sure: true };
+    const last = await lastGoodShow(); return last && isShow(last.buf) ? { show: JSON.parse(last.buf.toString('utf8')), sure: true } : { show: null, sure: missing };
+  }
+  /** Copie gardée à part, hors de la rotation des copies par minute : show remplacé par un autre, copie de la régie écartée à l'ouverture. Les 60 dernières. */
+  async function keepCopy(body, why) {
+    const d = new Date(), z = (n, k = 2) => String(n).padStart(k, '0'), name = `${why}-${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}-${z(d.getMilliseconds(), 3)}.json`;
+    await fsp.mkdir(BACKUPS, { recursive: true }); await writeSafe(path.join(BACKUPS, name), body);
+    const old = (await fsp.readdir(BACKUPS)).filter(n => /^(remplace|ecarte)-.*\.json$/.test(n)).sort((a, b) => a.slice(a.indexOf('-')).localeCompare(b.slice(b.indexOf('-')))).slice(0, -60);
+    for (const n of old) await fsp.rm(path.join(BACKUPS, n), { force: true });
+    return name;
+  }
   /** Garde une copie datée du show avant de l'écraser (au plus une par minute), et ne conserve que les 60 dernières. */
   async function backupShow() {
     try {
@@ -166,16 +210,22 @@ export function startServer(opts = {}) {
    *   alias: {doublon supprimé: fichier gardé}, autoClean: jours (0 = jamais) }.
    * « Dernière utilisation » = le dernier enregistrement d'un show qui s'en sert : un show ouvert met à jour ses fichiers. */
   const INDEX = path.join(DATA, 'fichiers.json');
-  let idx = { media: {}, docs: {}, ppt: {}, alias: {}, autoClean: 0 };
+  let idx = { media: {}, docs: {}, ppt: {}, alias: {}, pptAlias: {}, autoClean: 0 };
   try { idx = { ...idx, ...JSON.parse(fs.readFileSync(INDEX, 'utf8')) }; } catch { /* premier lancement */ }
   let idxT = null;
-  const saveIdx = () => { clearTimeout(idxT); idxT = setTimeout(() => fsp.writeFile(INDEX, JSON.stringify(idx)).catch(() => {}), 400); };
+  const saveIdx = () => { clearTimeout(idxT); idxT = setTimeout(() => flushIdx().catch(() => {}), 400); };
+  const idxTurn = createQueue(), flushIdx = () => { clearTimeout(idxT); idxT = null; return idxTurn(() => writeSafe(INDEX, JSON.stringify(idx))); };
   const hashFile = file => new Promise((ok, ko) => { const h = crypto.createHash('sha256'), rs = fs.createReadStream(file); rs.on('data', c => h.update(c)).on('end', () => ok(h.digest('hex'))).on('error', e => { rs.destroy(); ko(e); }); });
   /** Range un PowerPoint reçu (`tmp`) sous son nom dans presentations/ et renvoie le nom retenu.
    *  - même contenu déjà présent : on garde celui-là (rien à remplacer, même s'il est ouvert dans PowerPoint) ;
    *  - sinon on remplace l'ancien. Sous Windows, le remplacement est refusé (EPERM / EBUSY) tant que le fichier est ouvert dans
    *    PowerPoint ou en cours de synchronisation par OneDrive : quelques essais, puis enregistrement sous « nom (2).pptx »… */
   async function placePres(tmp, name) {
+    if (!fs.existsSync(path.join(PRES, name)) && realPpt(name) !== name && fs.existsSync(path.join(PRES, realPpt(name)))) {      // ancien nom d'un PowerPoint renommé : d'autres shows le citent, il n'est pas repris
+      const ext = path.extname(name), base = name.slice(0, name.length - ext.length); let i = 2; const h = await hashFile(tmp), at = n => path.join(PRES, `${base} (${n})${ext}`);
+      while (fs.existsSync(at(i)) && await hashFile(at(i)).catch(() => '') !== h) i++;      // déjà importé tel quel : le même, pas une copie de plus
+      name = `${base} (${i})${ext}`;
+    }
     const file = path.join(PRES, name);
     if (fs.existsSync(file)) {
       try { if (await hashFile(file) === await hashFile(tmp)) { await fsp.rm(tmp, { force: true }); return name; } } catch { /* illisible : on remplace */ }
@@ -218,12 +268,16 @@ export function startServer(opts = {}) {
     }
     return null;
   }
+  /** Nom sur le disque : le fichier lui-même s'il existe, sinon celui qui l'a remplacé (doublon supprimé, fichier renommé). */
+  const realName = n => (!fs.existsSync(path.join(MEDIA, n)) && idx.alias[n]) || n;
+  const realPpt = n => (n && !fs.existsSync(path.join(PRES, n)) && idx.pptAlias[n]) || n;      // PowerPoint renommé : les autres shows citent l'ancien nom
   /** Fichiers dont un show se sert : clips (src, diaporamas, documents, PowerPoint) et sa médiathèque (show.files). */
   function showRefs(sh) {
     const media = new Set(), docs = new Set(), ppt = new Set();
-    const add = src => { const m = /^\/media\/(.+)$/.exec(String(src || '')); if (m) { try { const n = decodeURIComponent(m[1]); media.add(idx.alias[n] || n); } catch { /* adresse abîmée */ } } };
-    for (const c of Object.values(sh?.clips || {})) { add(c?.src); for (const it of c?.items || []) add(it?.src); if (c?.doc) docs.add(c.doc); if (c?.ppt) ppt.add(c.ppt); }
-    for (const f of Array.isArray(sh?.files) ? sh.files : []) { if (f.startsWith('doc:')) docs.add(f.slice(4)); else if (f.startsWith('ppt:')) ppt.add(f.slice(4)); else if (!f.startsWith('cam:')) media.add(idx.alias[f] || f); }
+    const add = src => { const m = /^\/media\/(.+)$/.exec(String(src || '')); if (m) { try { const n = decodeURIComponent(m[1]); media.add(realName(n)); } catch { /* adresse abîmée */ } } };
+    for (const c of Object.values(sh?.clips || {})) { add(c?.src); for (const it of c?.items || []) add(it?.src); if (c?.doc) docs.add(c.doc); if (c?.ppt) ppt.add(realPpt(c.ppt)); }
+    for (const o of Array.isArray(sh?.outputs) ? sh.outputs : []) add(o?.idle?.src);                 // affiche de repos d'un écran retour
+    for (const f of Array.isArray(sh?.files) ? sh.files : []) { if (f.startsWith('doc:')) docs.add(f.slice(4)); else if (f.startsWith('ppt:')) ppt.add(realPpt(f.slice(4))); else if (!f.startsWith('cam:')) media.add(realName(f)); }
     return { media, docs, ppt };
   }
   function touchRefs(sh) {
@@ -236,8 +290,7 @@ export function startServer(opts = {}) {
   const dirSize = async dir => { let n = 0; for (const f of await fsp.readdir(dir).catch(() => [])) { const st = await fsp.stat(path.join(dir, f)).catch(() => null); if (st?.isFile()) n += st.size; } return n; };
   /** Inventaire : chaque fichier avec sa taille, sa dernière utilisation et s'il sert au show en cours ; groupes de doublons. */
   async function storage() {
-    let cur = null; try { cur = JSON.parse(await fsp.readFile(SHOW, 'utf8')); } catch { /* pas de show */ }
-    const r = showRefs(cur), now = Date.now(), media = [], docs = [], ppt = [], byHash = {};
+    const { show: cur, sure } = await currentShow(), r = showRefs(cur), now = Date.now(), media = [], docs = [], ppt = [], byHash = {};
     for (const name of await fsp.readdir(MEDIA).catch(() => [])) {
       if (name.startsWith('.') || !safeName(name)) continue;
       const st = await fsp.stat(path.join(MEDIA, name)).catch(() => null); if (!st?.isFile()) continue;
@@ -263,22 +316,26 @@ export function startServer(opts = {}) {
       const keep = [...g].sort((a, b) => (r.media.has(b) - r.media.has(a)) || (/\(\d+\)\.[^.]+$/.test(a) - /\(\d+\)\.[^.]+$/.test(b)) || a.length - b.length || a.localeCompare(b))[0];
       return { keep, drop: g.filter(n => n !== keep), size: media.find(m => m.name === keep).size * (g.length - 1) };
     });
-    return { media, docs, ppt, dups, autoClean: idx.autoClean || 0 };
+    return { media, docs, ppt, dups, sure, autoClean: idx.autoClean || 0 };
   }
   /** Supprime les doublons : un seul fichier gardé par contenu ; les noms supprimés restent valables (alias) pour tous les shows. */
   async function dedupe() {
     const st = await storage(), map = {}; let freed = 0;
     for (const g of st.dups) for (const n of g.drop) {
-      await fsp.rm(path.join(MEDIA, n), { force: true });
       idx.alias[n] = g.keep; for (const [k, v] of Object.entries(idx.alias)) if (v === n) idx.alias[k] = g.keep;
       delete idx.media[n]; map[n] = g.keep; freed += st.media.find(m => m.name === n)?.size || 0;
     }
-    saveIdx();
+    await flushIdx();                                          // redirections sur le disque AVANT de supprimer : une coupure entre les deux perdait des médias
+    for (const n of Object.keys(map)) {                        // un fichier tenu par Windows n'empêche pas de supprimer les suivants
+      opt.forget(n);
+      try { await fsp.rm(path.join(MEDIA, n), { force: true, maxRetries: 5 }); } catch (e) { freed -= st.media.find(m => m.name === n)?.size || 0; console.warn(`Doublon « ${n} » pas supprimé : ${e.message}`); }
+    }
     return { map, freed };
   }
   /** Fichiers inutilisés depuis `days` jours (et pas utilisés par le show en cours) → corbeille de l'ordinateur (récupérables). */
   async function cleanUnused(days, dry) {
     const st = await storage(), limit = Date.now() - days * 86400000, out = [];
+    if (!st.sure) throw Object.assign(new Error('Le show enregistré est illisible : impossible de savoir quels fichiers il utilise. Aucun fichier n\'a été touché.'), { code: 409 });
     const old = x => !x.used && x.lastUsed < limit;
     for (const m of st.media.filter(old)) out.push({ kind: 'media', name: m.name, size: m.size, file: path.join(MEDIA, m.name) });
     for (const d of st.docs.filter(old)) out.push({ kind: 'doc', name: d.name, id: d.id, size: d.size, file: path.join(DOCD, d.id) });
@@ -297,17 +354,64 @@ export function startServer(opts = {}) {
     return { files: done.map(({ file, ...f }) => f), freed: done.reduce((a, f) => a + f.size, 0) };
   }
 
+  /** Fichier déjà dans media/ : son nom exact (copié à la main, il peut contenir des caractères que l'import remplace), sinon le nom d'import. */
+  function storedName(raw) {
+    const n = String(raw || '');
+    if (n && !/[\\/\u0000]/.test(n) && !n.startsWith('.') && (VIDEO.has(path.extname(n).toLowerCase()) || IMAGE.has(path.extname(n).toLowerCase())) && fs.existsSync(path.join(MEDIA, n))) return n;
+    return safeName(raw);
+  }
+  /** Restes d'imports interrompus (arrêt brutal) : effacés après un jour, jamais ceux en cours. */
+  const OLD_DOC = 'ancien-document-';
+  async function leftovers() {
+    // Coupure pendant le remplacement d'un document : l'ancien, gardé de côté, reprend sa place si le nouveau n'y est pas.
+    await docTurn(async () => {
+      for (const f of (await fsp.readdir(DATA).catch(() => [])).filter(x => x.startsWith(OLD_DOC))) {
+        const dir = path.join(DOCD, f.slice(OLD_DOC.length));
+        await (fs.existsSync(dir) ? fsp.rm(path.join(DATA, f), { recursive: true, force: true }) : renameSafe(path.join(DATA, f), dir)).catch(() => {});
+      }
+    });
+    const limit = Date.now() - 86400000;
+    for (const [dir, re] of [[MEDIA, /^\.envoi-/], [DATA, /^pages-|\.\d+-\d+\.tmp$/], [PRES, /\.envoi$/], [path.dirname(WORK), new RegExp('^' + path.basename(WORK) + '(-|$)')]])
+      for (const f of await fsp.readdir(dir).catch(() => [])) {
+        if (!re.test(f)) continue;
+        const st = await fsp.stat(path.join(dir, f)).catch(() => null);
+        if (st && st.mtimeMs < limit) await fsp.rm(path.join(dir, f), { recursive: true, force: true }).catch(() => {});
+      }
+  }
   async function listMedia() {
     const out = [];
     for (const name of await fsp.readdir(MEDIA)) {
       const ext = path.extname(name).toLowerCase();
       const type = VIDEO.has(ext) ? 'video' : IMAGE.has(ext) ? 'image' : null;
       if (!type || name.startsWith('.')) continue;
-      const st = await fsp.stat(path.join(MEDIA, name));
-      if (st.isFile()) out.push({ name, type, size: st.size, mtime: st.mtimeMs, url: '/media/' + encodeURIComponent(name) });
+      const st = await fsp.stat(path.join(MEDIA, name)).catch(() => null);      // lien cassé, fichier effacé à l'instant : lui seul manque, pas toute la liste
+      if (st?.isFile() && !name.includes('\\')) out.push({ name, type, size: st.size, mtime: st.mtimeMs, url: '/media/' + encodeURIComponent(name) });
     }
     return out.sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true }));
   }
+
+  /** Range les pages d'un document. Réimporter le même fichier le remplace ; un autre fichier de même nom de base (Programme.pdf puis
+   *  Programme.docx) reçoit « Programme (2) » : il effaçait le premier. Tout est préparé à part, puis mis en place d'un coup. */
+  /** Même document déjà importé ? Les fiches d'avant la bêta 27 n'ont pas `src` : renommées (plus d'extension), leur nom d'origine est perdu et le dossier fait foi. */
+  const sameDoc = (meta, name) => { const n = String(meta.src || meta.name || '').normalize('NFC'); return n === name || (!meta.src && !DOCS[path.extname(n).toLowerCase()]); };
+  const placeDoc = (from, pages, rawName) => docTurn(async () => {
+    const name = String(rawName).normalize('NFC'), stem = cutName(path.basename(name, path.extname(name)).replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_').replace(/^[.\s]+/, ''), 60).replace(/[.\s]+$/, '') || 'Document';      // « ..pdf » visait le dossier de TOUS les documents et l'effaçait
+    let id = stem;
+    for (let k = 2; ; k++) {
+      const meta = await fsp.readFile(path.join(DOCD, id, 'meta.json'), 'utf8').then(JSON.parse).catch(() => null);
+      if (!meta || sameDoc(meta, name)) break;
+      id = `${stem} (${k})`;
+    }
+    const tmp = path.join(DATA, 'pages-' + crypto.randomBytes(8).toString('hex')), dir = path.join(DOCD, id); if (path.dirname(dir) !== path.normalize(DOCD)) throw new Error('Nom de document invalide'); const meta = { id, name, src: name, pages: pages.length, at: Date.now() };
+    try {
+      await fsp.mkdir(tmp, { recursive: true });
+      for (const [i, p] of pages.entries()) await fsp.rename(path.join(from, p), path.join(tmp, String(i + 1).padStart(3, '0') + '.jpg')).catch(async e => { if (e.code !== 'EXDEV') throw e; await fsp.copyFile(path.join(from, p), path.join(tmp, String(i + 1).padStart(3, '0') + '.jpg')); });
+      await fsp.writeFile(path.join(tmp, 'meta.json'), JSON.stringify(meta));
+      await fsp.mkdir(DOCD, { recursive: true });
+      await replaceDir(tmp, dir, path.join(DATA, OLD_DOC + id));
+    } catch (e) { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); throw e; }
+    return meta;
+  });
 
   /** Document (PDF, PowerPoint, Word, Excel) → images JPEG dans media/, une par page. Renvoie la liste des fichiers créés. */
   async function importDoc(req, rawName, maxSide) {
@@ -316,16 +420,17 @@ export function startServer(opts = {}) {
     if (process.platform !== 'darwin' && process.platform !== 'win32') throw Object.assign(new Error('La conversion de documents n\'est disponible que sur Mac et Windows.'), { code: 400 });
     if (converting) throw Object.assign(new Error('Une conversion est déjà en cours : attends qu\'elle se termine.'), { code: 409 });
     converting = true;
+    // Un dossier de travail par import : partagé, celui d'un 2e import effaçait le PDF du premier avant sa lecture.
+    const work = WORK + '-' + crypto.randomBytes(6).toString('hex'); let keep = false;      // keep : le PDF produit est encore à envoyer à la régie
     try {
-      await fsp.rm(WORK, { recursive: true, force: true });
-      await fsp.mkdir(WORK, { recursive: true });
+      await fsp.mkdir(work, { recursive: true });
       const id = 'regie-import-' + Math.random().toString(36).slice(2, 8);     // nom unique : le script ne referme que ce document
-      const src = path.join(WORK, id + ext);
+      const src = path.join(work, id + ext);
       try { await receiveTo(req, src); } catch (e) { await fsp.rm(src, { force: true }).catch(() => {}); throw e; }
       let pdf = src;
-      if (process.platform === 'win32' && kind === 'pdf') return { pdfFile: src };     // PDF : la régie le lit elle-même (pdf.js)
+      if (process.platform === 'win32' && kind === 'pdf') { keep = true; return { pdfFile: src, work }; }     // PDF : la régie le lit elle-même (pdf.js)
       if (process.platform === 'win32' && kind !== 'powerpoint') {          // Word / Excel : Office l'exporte en PDF, la régie le lit (pdf.js)
-        pdf = path.join(WORK, id + '.pdf');
+        pdf = path.join(work, id + '.pdf');
         const app = APP_NAME[kind];
         try { await runPs('office2pdf.ps1', [kind, src, pdf], 250000); }
         catch (e) {
@@ -335,17 +440,17 @@ export function startServer(opts = {}) {
         }
         const st = await fsp.stat(pdf).catch(() => null);
         if (!st || !st.size) throw new Error(`${app} n'a produit aucune page. Exporte le fichier en PDF, puis importe le PDF.`);
-        return { pdfFile: pdf };
+        keep = true; return { pdfFile: pdf, work };
       }
       if (process.platform === 'win32') {                                   // PowerPoint exporte lui-même chaque diapositive en JPEG
-        try { await runPs('pptexport.ps1', [src, path.join(WORK, 'p-'), String(maxSide), '200', 'JPG'], 250000); }
+        try { await runPs('pptexport.ps1', [src, path.join(work, 'p-'), String(maxSide), '200', 'JPG'], 250000); }
         catch (e) {
           if (/80040154|introuvable|Class not registered/i.test(e.stderr)) throw new Error('PowerPoint est introuvable sur cet ordinateur : installe Microsoft PowerPoint, ou exporte le fichier en images.');
           if (e.killed) throw new Error('PowerPoint n\'a pas répondu à temps : une fenêtre y attend peut-être une réponse. Regarde dans PowerPoint, puis réessaie.');
           throw new Error('PowerPoint n\'a pas pu convertir ce fichier. (' + e.stderr.trim().split('\n').pop().slice(0, 160) + ')');
         }
       } else if (kind !== 'pdf') {
-        pdf = path.join(WORK, id + '.pdf');
+        pdf = path.join(work, id + '.pdf');
         try { await run('osascript', [path.join(TOOLS, 'office2pdf.applescript'), kind, src, pdf], 250000); }
         catch (e) {
           const app = APP_NAME[kind];
@@ -358,27 +463,17 @@ export function startServer(opts = {}) {
         if (!st || !st.size) throw new Error(`${APP_NAME[kind]} n'a produit aucune page. Exporte le fichier en PDF, puis importe le PDF.`);
       }
       if (process.platform === 'darwin') {
-        try { await run('osascript', ['-l', 'JavaScript', path.join(TOOLS, 'pdf2img.js'), pdf, path.join(WORK, 'p-'), String(maxSide), '200'], 180000); }
+        try { await run('osascript', ['-l', 'JavaScript', path.join(TOOLS, 'pdf2img.js'), pdf, path.join(work, 'p-'), String(maxSide), '200'], 180000); }
         catch (e) { throw new Error('Ce PDF n\'a pas pu être lu (fichier protégé ou abîmé ?).'); }
       }
-      const pages = (await fsp.readdir(WORK)).filter(n => /^p-\d+\.jpg$/.test(n)).sort();
+      const pages = (await fsp.readdir(work)).filter(n => /^p-\d+\.jpg$/.test(n)).sort();
       if (!pages.length) throw new Error('Aucune page trouvée dans ce document.');
-      const base = (path.basename(String(rawName).normalize('NFC'), path.extname(rawName)).replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_').trim() || 'Document').slice(0, 60);
-      // Le document reste entier : ses pages vont dans data/documents/<nom>/001.jpg, 002.jpg… (pas dans la médiathèque).
-      const dir = path.join(DOCD, base);
-      await fsp.rm(dir, { recursive: true, force: true });
-      await fsp.mkdir(dir, { recursive: true });
-      for (const [i, p] of pages.entries()) await fsp.rename(path.join(WORK, p), path.join(dir, String(i + 1).padStart(3, '0') + '.jpg'));
-      const meta = { id: base, name: String(rawName), pages: pages.length, at: Date.now() };
-      await fsp.writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta));
-      return meta;
+      return await placeDoc(work, pages, rawName);         // le document reste entier : data/documents/<nom>/001.jpg, 002.jpg… (pas dans la médiathèque)
     } finally {
       converting = false;
-      if (!keepWork) fsp.rm(WORK, { recursive: true, force: true }).catch(() => {});
-      keepWork = false;
+      if (!keep) fsp.rm(work, { recursive: true, force: true }).catch(() => {});
     }
   }
-  let keepWork = false;                                       // le PDF produit est encore à envoyer à la régie
 
   /* Pages d'un document rendues par la régie elle-même (pdf.js) : envoyées une par une, puis rangées comme un document converti. */
   const pageTok = t => (/^[a-z0-9]{6,24}$/.test(String(t || '')) ? String(t) : null);
@@ -393,15 +488,7 @@ export function startServer(opts = {}) {
     const tmp = path.join(DATA, 'pages-' + tok);
     const pages = (await fsp.readdir(tmp).catch(() => [])).filter(n => /^p-\d+\.jpg$/.test(n)).sort();
     if (!pages.length) throw Object.assign(new Error('Aucune page reçue.'), { code: 400 });
-    const base = (path.basename(String(rawName).normalize('NFC'), path.extname(String(rawName))).replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_').trim() || 'Document').slice(0, 60);
-    const dir = path.join(DOCD, base);
-    await fsp.rm(dir, { recursive: true, force: true });
-    await fsp.mkdir(dir, { recursive: true });
-    for (const [i, p] of pages.entries()) await fsp.rename(path.join(tmp, p), path.join(dir, String(i + 1).padStart(3, '0') + '.jpg'));
-    await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {});
-    const meta = { id: base, name: String(rawName), pages: pages.length, at: Date.now() };
-    await fsp.writeFile(path.join(dir, 'meta.json'), JSON.stringify(meta));
-    return meta;
+    try { return await placeDoc(tmp, pages, rawName); } finally { await fsp.rm(tmp, { recursive: true, force: true }).catch(() => {}); }
   }
 
   /** Pilote le diaporama PowerPoint en direct. Renvoie {pos, total, cropT, cropB} : position + rognage de la fenêtre capturée.
@@ -467,10 +554,14 @@ export function startServer(opts = {}) {
   }
   /** Windows : lance un script PowerShell de tools/ (automation COM d'Office). */
   const runPs = (script, args, timeout) => run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', path.join(TOOLS, script), ...args], timeout);
-  async function uniqueName(name) {
+  async function uniqueName(name, from) {                       // from : fichier renommé ; « Video » pour « video » reste le même fichier sur un disque qui ignore la casse
+    const ino = f => fs.statSync(path.join(MEDIA, f), { throwIfNoEntry: false })?.ino;
+    if (from && (from === name || (from.toLowerCase() === name.toLowerCase() && ino(from) && ino(from) === ino(name)))) return name;
     const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
     let cand = name, i = 2;
-    while (fs.existsSync(path.join(MEDIA, cand))) cand = `${base} (${i++})${ext}`;
+    // Ancien nom d'un fichier renommé, ou d'un doublon supprimé : d'autres shows le citent encore, un nouveau fichier ne le prend pas (ils montraient la vidéo d'un autre client).
+    const cited = c => !from && idx.alias[c] && fs.existsSync(path.join(MEDIA, idx.alias[c]));
+    while (fs.existsSync(path.join(MEDIA, cand)) || cited(cand)) cand = `${base} (${i++})${ext}`;
     return cand;
   }
 
@@ -548,20 +639,38 @@ export function startServer(opts = {}) {
         if (req.method === 'GET') {
           // « null » seulement s'il n'y a vraiment pas encore de show. Toute autre erreur de lecture (fichier verrouillé, trop de
           // fichiers ouverts…) est signalée : sinon la régie repartait d'un show vide et l'enregistrait par-dessus le vrai.
-          try { return send(res, 200, await fsp.readFile(SHOW)); }
-          catch (e) { if (e.code === 'ENOENT') return send(res, 200, 'null'); console.warn('Lecture du show impossible : ' + e.message); return send(res, 503, { error: fsMessage(e, DATA) }); }
+          try {
+            const buf = await showTurn(() => fsp.readFile(SHOW));
+            if (readable(buf)) return send(res, 200, buf);
+            const last = await lastGoodShow(); console.warn(`Le show est illisible (fichier abîmé) : ${last ? 'reprise de ' + last.name : 'aucune sauvegarde valide'}`);
+            if (!last) return send(res, 503, { error: 'Le show enregistré est abîmé et aucune sauvegarde n\'est lisible.' });
+            res.setHeader('X-Regie-Secours', encodeURIComponent(last.name)); return send(res, 200, last.buf);
+          }
+          catch (e) {
+            if (e.code === 'ENOENT') {                               // pas de show : soit c'est la première fois, soit il a disparu et une sauvegarde existe
+              const last = await lastGoodShow(); if (!last) return send(res, 200, 'null');
+              console.warn('Le show a disparu : reprise de ' + last.name);
+              res.setHeader('X-Regie-Secours', encodeURIComponent(last.name)); return send(res, 200, last.buf);
+            }
+            console.warn('Lecture du show impossible : ' + e.message); return send(res, 503, { error: fsMessage(e, DATA) }); }
         }
         if (req.method === 'PUT' || req.method === 'POST') {
-          const body = await readBody(req);
-          const parsed = JSON.parse(body.toString('utf8'));        // refuse un JSON invalide
-          try { touchRefs(parsed); } catch { /* l'index ne doit jamais empêcher l'enregistrement */ }
-          if (fs.existsSync(SHOW)) await fsp.copyFile(SHOW, SHOW + '.bak').catch(() => {});
-          await backupShow();
-          const tmp = SHOW + '.tmp';
-          await fsp.writeFile(tmp, body);
-          await fsp.rename(tmp, SHOW);
+          const arriving = readBody(req, 200 * 1024 * 1024); arriving.catch(() => {});      // l'erreur est rendue dans la file, ci-dessous
+          await showTurn(async () => {                                   // un enregistrement à la fois, dans l'ordre des demandes : deux à la fois mélangeaient leurs contenus
+            const body = await arriving; if (!readable(body)) throw new Error('Show invalide'); const parsed = JSON.parse(body.toString('utf8'));        // refuse un JSON invalide
+            try { touchRefs(parsed); } catch { /* l'index ne doit jamais empêcher l'enregistrement */ }
+            const valid = await showValid();
+            if (valid) { await fsp.copyFile(SHOW, SHOW + '.bak').catch(() => {}); await backupShow(); }
+            else if (valid === false && !abimeKept) { abimeKept = true; await fsp.copyFile(SHOW, path.join(DATA, `show-abime-${Date.now()}.json`)).catch(() => { abimeKept = false; }); }      // illisible : gardé de côté, jamais copié sur une bonne sauvegarde
+            await writeSafe(SHOW, body).catch(e => { throw Object.assign(new Error(fsMessage(e, DATA)), { code: e.code }); }); showOk = true; abimeKept = false;
+          });
           return send(res, 200, { ok: true });
         }
+      }
+
+      if (p === '/api/show/copie' && req.method === 'POST') {        // show sur le point d'être remplacé, ou copie de la régie écartée : gardé dans backups/
+        const body = await readBody(req, 200 * 1024 * 1024); if (!readable(body)) return send(res, 400, { error: 'Show invalide' });
+        try { return send(res, 200, { ok: true, name: await keepCopy(body, url.searchParams.get('motif') === 'ecarte' ? 'ecarte' : 'remplace') }); } catch (e) { return send(res, 500, { error: fsMessage(e, BACKUPS) }); }
       }
 
       if (p === '/api/media') {
@@ -569,31 +678,32 @@ export function startServer(opts = {}) {
         if (req.method === 'POST') {
           const name = safeName(url.searchParams.get('name'));
           if (!name) return send(res, 400, { error: 'Type de fichier non pris en charge (vidéo mp4/mov/webm ou image).' });
-          const final = await uniqueName(name);
+          let final = name, dup = false;
           const tmp = path.join(MEDIA, '.envoi-' + Date.now() + '-' + Math.random().toString(36).slice(2));
           const h = crypto.createHash('sha256'); let size = 0;
           try {
             await fsp.mkdir(MEDIA, { recursive: true });              // dossier supprimé ou déplacé entre-temps : on le recrée
             req.on('data', c => { h.update(c); size += c.length; });
             await receiveTo(req, tmp);
-            const hash = h.digest('hex'), same = await findSame(size, hash);
-            if (same) {                                                // déjà dans le dossier : pas de doublon, on réutilise ce fichier
-              await fsp.rm(tmp, { force: true });
-              (idx.media[same] ||= {}).lastUsed = Date.now(); saveIdx();
-              return send(res, 200, { ok: true, name: same, url: '/media/' + encodeURIComponent(same), dup: true });
-            }
-            await fsp.rename(tmp, path.join(MEDIA, final));
-            const st = await fsp.stat(path.join(MEDIA, final));
-            idx.media[final] = { size, mtime: Math.round(st.mtimeMs), hash, lastUsed: Date.now() }; delete idx.alias[final]; saveIdx();
+            const hash = h.digest('hex');
+            await mediaTurn(async () => {                              // nom choisi au moment de ranger, un fichier à la fois : deux envois du même nom s'écrasaient
+              const same = await findSame(size, hash);
+              if (same) { dup = true; final = same; await fsp.rm(tmp, { force: true }); (idx.media[same] ||= {}).lastUsed = Date.now(); saveIdx(); return; }      // déjà dans le dossier : pas de doublon
+              final = await uniqueName(name);
+              await fsp.rename(tmp, path.join(MEDIA, final));
+              const st = await fsp.stat(path.join(MEDIA, final));
+              idx.media[final] = { size, mtime: Math.round(st.mtimeMs), hash, lastUsed: Date.now() }; delete idx.alias[final]; saveIdx();
+            });
+            if (dup) return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final), dup });
             if (isVideo(final)) opt.add(final);                         // vidéo lourde (4K, H.265…) : copie allégée en arrière-plan
           } catch (e) { req.resume(); await fsp.rm(tmp, { force: true }).catch(() => {}); return send(res, 500, { error: fsMessage(e, MEDIA) }); }
           return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final) });
         }
         if (req.method === 'DELETE') {
-          const name = safeName(url.searchParams.get('name'));
+          const name = storedName(url.searchParams.get('name'));
           if (!name) return send(res, 400, { error: 'Nom invalide' });
-          await fsp.rm(path.join(MEDIA, name), { force: true });
-          opt.forget(name);
+          opt.forget(name);                                           // d'abord : une conversion en cours tient le fichier ouvert (Windows)
+          await fsp.rm(path.join(MEDIA, name), { force: true, maxRetries: 5, retryDelay: 200 });
           return send(res, 200, { ok: true });
         }
       }
@@ -607,38 +717,56 @@ export function startServer(opts = {}) {
           let b; try { b = JSON.parse((await readBody(req, 100000)).toString('utf8') || '{}'); } catch { return send(res, 400, { error: 'Requête invalide' }); }
           if (b.comp) opt.setComp(b.comp);
           if (typeof b.pause === 'boolean') opt.pause(b.pause);
-          for (const n of Array.isArray(b.add) ? b.add : []) { const name = safeName(n); if (name && isVideo(name) && fs.existsSync(path.join(MEDIA, name))) opt.add(name); }
+          // Fichiers qui viennent d'être importés : leur format est lu tout de suite, même sortie ouverte (rien n'est converti).
+          const look = (Array.isArray(b.look) ? b.look.slice(0, 500) : []).map(n => storedName(n)).filter(n => n && isVideo(n) && fs.existsSync(path.join(MEDIA, n)));
+          if (look.length) await opt.scan(look, true).catch(() => {});
+          for (const n of Array.isArray(b.add) ? b.add : []) { const name = storedName(n); if (name && isVideo(name) && fs.existsSync(path.join(MEDIA, name))) opt.add(name); }
           return send(res, 200, opt.status());
         }
       }
 
       if (p === '/api/rename' && req.method === 'POST') {           // renommer un média, un PowerPoint en direct ou un document gardé par la régie
         const kind = url.searchParams.get('kind');
-        const to = String(url.searchParams.get('to') || '').normalize('NFC').replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_').trim().slice(0, 80);
+        const to = cutName(String(url.searchParams.get('to') || '').normalize('NFC').replace(/[\u0000-\u001f\\/:*?"<>|]/g, '_').trim(), 80);
         if (!to || to.startsWith('.')) return send(res, 400, { error: 'Nom invalide' });
         if (kind === 'media') {
-          const name = safeName(url.searchParams.get('name'));
+          const name = storedName(url.searchParams.get('name'));
           if (!name || !fs.existsSync(path.join(MEDIA, name))) return send(res, 404, { error: 'Fichier introuvable' });
-          const ext = path.extname(name), final = await uniqueName(to.toLowerCase().endsWith(ext.toLowerCase()) ? to : to + ext);
-          await fsp.rename(path.join(MEDIA, name), path.join(MEDIA, final));
-          opt.rename(name, final);
+          const ext = path.extname(name), want = to.toLowerCase().endsWith(ext.toLowerCase()) ? to : to + ext;
+          const final = await mediaTurn(async () => {
+            const f = await uniqueName(want, name);
+            if (f === name) return f;
+            const before = JSON.stringify(idx.alias); await fsp.rename(path.join(MEDIA, name), path.join(MEDIA, f));
+            // Les autres shows citent encore l'ancien nom, ou un doublon qui y menait : tous mènent au nouveau.
+            for (const [k, v] of Object.entries(idx.alias)) if (v === name) idx.alias[k] = f;
+            idx.alias[name] = f; delete idx.alias[f];
+            if (idx.media[name]) { idx.media[f] = idx.media[name]; delete idx.media[name]; }
+            opt.rename(name, f);
+            try { await flushIdx(); } catch (e) {                    // redirection pas écrite (disque plein) : on remet l'ancien nom, sinon le clip était perdu à la fermeture
+              await fsp.rename(path.join(MEDIA, f), path.join(MEDIA, name)); idx.alias = JSON.parse(before); if (idx.media[f]) { idx.media[name] = idx.media[f]; delete idx.media[f]; } opt.rename(f, name);
+              throw new Error(fsMessage(e, DATA), { cause: e });
+            }
+            return f;      // tout de suite sur le disque : l'application peut se fermer juste après
+          });
           return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final) });
         }
         if (kind === 'ppt') {
-          const name = presName(url.searchParams.get('name'));
+          const name = realPpt(presName(url.searchParams.get('name')));
           if (!name || !fs.existsSync(path.join(PRES, name))) return send(res, 404, { error: 'Fichier introuvable' });
           const ext = path.extname(name), final = to.toLowerCase().endsWith(ext.toLowerCase()) ? to : to + ext;
           if (!presName(final)) return send(res, 400, { error: 'Nom invalide' });
-          if (final !== name && fs.existsSync(path.join(PRES, final))) return send(res, 409, { error: 'Un PowerPoint porte déjà ce nom' });
+          const ino = f => fs.statSync(path.join(PRES, f), { throwIfNoEntry: false })?.ino, same = final.toLowerCase() === name.toLowerCase() && ino(final) === ino(name);      // « q » pour « Q » : le même fichier
+          if (final !== name && !same && fs.existsSync(path.join(PRES, final))) return send(res, 409, { error: 'Un PowerPoint porte déjà ce nom' });
           await fsp.rename(path.join(PRES, name), path.join(PRES, final));
           await fsp.rename(path.join(PRES, '.vignettes', name + '.png'), path.join(PRES, '.vignettes', final + '.png')).catch(() => {});
+          if (final !== name) { for (const [k, v] of Object.entries(idx.pptAlias)) if (v === name) idx.pptAlias[k] = final; idx.pptAlias[name] = final; delete idx.pptAlias[final]; if (idx.ppt[name]) { idx.ppt[final] = idx.ppt[name]; delete idx.ppt[name]; } await flushIdx().catch(() => {}); }
           return send(res, 200, { ok: true, name: final });
         }
         if (kind === 'doc') {                                        // le dossier (id) ne bouge pas : seul le nom affiché change
           const id = docId(url.searchParams.get('name')), file = id && path.join(DOCD, id, 'meta.json');
           if (!file || !fs.existsSync(file)) return send(res, 404, { error: 'Document introuvable' });
-          const meta = JSON.parse(await fsp.readFile(file, 'utf8')); meta.name = to;
-          await fsp.writeFile(file, JSON.stringify(meta));
+          const meta = JSON.parse(await fsp.readFile(file, 'utf8')); meta.src ||= meta.name; meta.name = to;
+          await writeSafe(file, JSON.stringify(meta));
           return send(res, 200, { ok: true, ...meta });
         }
         return send(res, 400, { error: 'Type inconnu' });
@@ -647,16 +775,13 @@ export function startServer(opts = {}) {
       if (p === '/api/import-doc' && req.method === 'POST') {
         const max = Math.max(1280, Math.min(3840, +url.searchParams.get('max') || 1920));
         try {
-          keepWork = true;
           const r = await importDoc(req, url.searchParams.get('name'), max);
           if (r.pdfFile) {                                          // la régie fera les images elle-même : on lui renvoie le PDF
-            const buf = await fsp.readFile(r.pdfFile);
-            fsp.rm(WORK, { recursive: true, force: true }).catch(() => {});
+            let buf; try { buf = await fsp.readFile(r.pdfFile); } finally { fsp.rm(r.work, { recursive: true, force: true }).catch(() => {}); }
             return send(res, 200, buf, 'application/pdf');
           }
-          fsp.rm(WORK, { recursive: true, force: true }).catch(() => {});
           return send(res, 200, { ok: true, ...r });
-        } catch (e) { keepWork = false; req.resume(); return send(res, e.code || 500, { error: String(e.message || e) }); }
+        } catch (e) { req.resume(); return send(res, e.code || 500, { error: String(e.message || e) }); }
       }
       if (p === '/api/doc-page' && req.method === 'POST') {            // une page rendue par la régie (pdf.js)
         const tok = pageTok(url.searchParams.get('tok')), i = Math.round(+url.searchParams.get('i'));
@@ -705,7 +830,7 @@ export function startServer(opts = {}) {
       if (p === '/api/storage/clean' && req.method === 'POST') {
         const days = Math.max(1, Math.min(3650, Math.round(+url.searchParams.get('days') || 0)));
         if (!+url.searchParams.get('days')) return send(res, 400, { error: 'Nombre de jours manquant' });
-        return send(res, 200, { ok: true, ...(await cleanUnused(days, url.searchParams.get('dry') === '1')) });
+        try { return send(res, 200, { ok: true, ...(await cleanUnused(days, url.searchParams.get('dry') === '1')) }); } catch (e) { return send(res, e.code === 409 ? 409 : 500, { error: String(e.message || e) }); }
       }
       if (p === '/api/storage/auto' && req.method === 'POST') {
         idx.autoClean = Math.max(0, Math.min(3650, Math.round(+url.searchParams.get('days') || 0))); saveIdx();
@@ -715,13 +840,13 @@ export function startServer(opts = {}) {
         const out = [];
         for (const name of await fsp.readdir(PRES).catch(() => [])) {
           if (!presName(name) || name.startsWith('~$')) continue;                // ~$… : fichier verrou créé par PowerPoint
-          const st = await fsp.stat(path.join(PRES, name));
-          if (st.isFile()) out.push({ name, size: st.size, mtime: st.mtimeMs });
+          const st = await fsp.stat(path.join(PRES, name)).catch(() => null);
+          if (st?.isFile()) out.push({ name, size: st.size, mtime: st.mtimeMs });
         }
         return send(res, 200, out.sort((a, b) => a.name.localeCompare(b.name, 'fr', { numeric: true })));
       }
       if (p === '/api/ppt/thumb' && req.method === 'GET') {          // vignette de la première diapositive (Coup d'œil de macOS)
-        const name = presName(url.searchParams.get('name')), file = name && path.join(PRES, name);
+        const name = realPpt(presName(url.searchParams.get('name'))), file = name && path.join(PRES, name);
         if (!file || !fs.existsSync(file)) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
         const dir = path.join(PRES, '.vignettes'), png = path.join(dir, name + '.png');
         const fresh = await Promise.all([fsp.stat(png), fsp.stat(file)]).then(([a, b]) => a.mtimeMs >= b.mtimeMs).catch(() => false);
@@ -744,14 +869,14 @@ export function startServer(opts = {}) {
         const act = url.searchParams.get('do');
         try {
           if (act === 'open') {
-            const name = presName(url.searchParams.get('file'));
+            const name = realPpt(presName(url.searchParams.get('file')));
             if (!name || !fs.existsSync(path.join(PRES, name))) return send(res, 404, { error: 'Ce PowerPoint n\'est plus dans la régie : importe-le à nouveau.' });
             return send(res, 200, { ok: true, ...(await pptLive(['open', path.join(PRES, name)])) });
           }
           if (!['next', 'prev', 'first', 'pos', 'stop', 'park'].includes(act)) return send(res, 400, { error: 'Commande inconnue' });
-          // Le fichier désigne LE diaporama à piloter : sinon (Windows) « suivant » visait le premier diaporama ouvert dans PowerPoint.
-          const name = presName(url.searchParams.get('file'));
-          return send(res, 200, { ok: true, ...(await pptLive(name && process.platform === 'win32' ? [act, path.join(PRES, name)] : [act])) });
+          // Le fichier désigne LE diaporama à piloter : sinon « suivant » visait le premier diaporama ouvert dans PowerPoint.
+          const name = realPpt(presName(url.searchParams.get('file')));
+          return send(res, 200, { ok: true, ...(await pptLive(name ? [act, path.join(PRES, name)] : [act])) });
         } catch (e) { return send(res, e.code || 500, { error: String(e.message || e) }); }
       }
 
@@ -773,10 +898,9 @@ export function startServer(opts = {}) {
         return f ? serveFile(req, res, f, true) : send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
       }
       if (p.startsWith('/media/')) {
-        const name = safeName(p.slice(7));
+        const name = storedName(p.slice(7));
         if (!name) return send(res, 404, 'Introuvable', 'text/plain; charset=utf-8');
-        const real = !fs.existsSync(path.join(MEDIA, name)) && idx.alias[name] ? idx.alias[name] : name;     // doublon supprimé : le fichier gardé
-        return serveFile(req, res, path.join(MEDIA, real), true);
+        return serveFile(req, res, path.join(MEDIA, realName(name)), true);
       }
 
       const rel = p === '/' ? 'index.html' : p.slice(1);
@@ -788,6 +912,7 @@ export function startServer(opts = {}) {
     }
   });
 
+  server.requestTimeout = 0;                                  // une vidéo de 9 Go sur une clé lente dépasse les 5 minutes permises d'office
   return new Promise((resolve, reject) => {
     server.once('error', e => { opt.stop(); remote.stop().finally(() => reject(e)); });
     server.listen(opts.port ?? 4400, opts.host || '127.0.0.1', () => {
@@ -795,9 +920,9 @@ export function startServer(opts = {}) {
       remote.start();
       // Ménage du disque : seulement une fois ce serveur vraiment ouvert. Port déjà pris = un autre serveur travaille dans ces dossiers (ou nous au
       // 2e essai) : le ménage du serveur refusé effaçait la copie allégée en cours de fabrication.
-      setTimeout(() => opt.tidy().catch(() => {}), 3000);
+      setTimeout(() => { opt.tidy().catch(() => {}); leftovers().catch(() => {}); }, 3000);
       if (idx.autoClean > 0) setTimeout(() => cleanUnused(idx.autoClean).then(r => { if (r.files.length) diag.nettoyage = { at: new Date().toISOString(), ...r }; }).catch(() => {}), 15000);
-      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, optimiser: opt, remote, close: async () => { opt.stop(); await remote.stop(); return new Promise(r => server.close(r)); } });
+      resolve({ server, port, url, root, dataDir: DATA, mediaDir: MEDIA, optimiser: opt, remote, leftovers, close: async () => { opt.stop(); if (idxT) await flushIdx().catch(() => {}); await remote.stop(); return new Promise(r => server.close(r)); } });
     });
   });
 }

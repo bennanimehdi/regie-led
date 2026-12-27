@@ -188,6 +188,18 @@ export function initMapping(ctx) {
     z.src.w = clamp(Math.round(z.src.w), 1, comp.w); z.src.h = clamp(Math.round(z.src.h), 1, comp.h);
     z.src.x = clamp(Math.round(z.src.x), 0, comp.w - z.src.w); z.src.y = clamp(Math.round(z.src.y), 0, comp.h - z.src.h);
   }
+  let grown = null, stale = false;      // stale : l'onglet est à refaire dès que plus aucun champ n'y a le curseur
+  const refresh = () => setTimeout(() => { if (stale && !drag && !root.hidden && !document.activeElement?.closest?.('.map-top input, #map-side input')) { stale = false; render(); } }, 0);
+  /** Composition changée : zones qui n'y tiennent plus. */
+  const outside = c => show().slices.filter(z => z.src.x + z.src.w > c.w || z.src.y + z.src.h > c.h);
+  /** Nouvelle taille de composition. Prévient AVANT de rogner ; les coins libres suivent leur boîte. Faux si refusé. */
+  function setComp(k, v) {
+    const s = show(), out = outside({ ...s.comp, [k]: v });
+    if (v < s.comp[k] && out.length && !confirm(`${out.length === 1 ? `La zone « ${out[0].name} » dépasse` : `${out.length} zones dépassent`} de cette nouvelle taille : ${out.length === 1 ? 'elle sera déplacée ou réduite' : 'elles seront déplacées ou réduites'} pour y tenir.\n\nContinuer ?`)) return false;
+    s.comp[k] = v;
+    for (const z of out) { const o = { ...z.src }, q = zoneQuad(z) && z.quad; clampSrc(z); if (q) { const dst = z.dst; z.quad = refit(q, o, z.src); ctx.syncQuad(z); if (s.customOut) z.dst = dst; } }      // place dans le signal (sortie personnalisée) : jamais touchée ici, les écrans s'y chevaucheraient
+    return true;
+  }
   /** Replace les 4 coins dans une nouvelle boîte englobante en gardant la forme (rotation, miroir, biais). */
   function refit(pts, ob, nb) {
     return pts.map(([x, y]) => [Math.round(nb.x + (ob.w ? (x - ob.x) / ob.w : 0) * nb.w), Math.round(nb.y + (ob.h ? (y - ob.y) / ob.h : 0) * nb.h)]);
@@ -201,11 +213,11 @@ export function initMapping(ctx) {
     const [a, b, c] = k.split('.');
     if (a === 'src' && b === 'rot') { z.src.rot = ((v % 360) + 540) % 360 - 180; return; }
     if (a === 'src') {
-      const { comp } = show();
-      z.src[b] = v;
-      if (b === 'x') z.src.w = Math.min(z.src.w, comp.w - clamp(v, 0, comp.w - 1));   // déplacer réduit la taille plutôt que d'être bloqué
-      if (b === 'y') z.src.h = Math.min(z.src.h, comp.h - clamp(v, 0, comp.h - 1));
-      clampSrc(z);
+      // La taille saisie est gardée : c'est la composition qui s'agrandit (« 1800 » tapé puis corrigé en « 180 » laissait la zone à 120 px).
+      const g = grown; grown = null;                                 // « 9600 » corrigé en « 960 » : la composition retrouve sa taille d'avant la faute
+      if (g && g.id === z.id && g.b === b && show().comp.w === g.to.w && show().comp.h === g.to.h && !outside(g.from).some(o => o !== z)) Object.assign(show().comp, g.from);      // sauf si une autre zone occupe maintenant la partie agrandie
+      const from = { ...show().comp }; z.src[b] = b === 'w' || b === 'h' ? Math.max(1, v) : Math.max(0, v);
+      const grew = growToFit(z); clampSrc(z); if (grew) grown = { id: z.id, b, from, to: { ...show().comp } }; return grew;
     }
     else if (a === 'dst') {
       // On repart de la forme mémorisée à l'entrée dans le champ : taper « 9 », « 96 », « 960 » ne l'abîme pas.
@@ -221,11 +233,14 @@ export function initMapping(ctx) {
     return [(e.clientX - r.left) / r.width * d.w, (e.clientY - r.top) / r.height * d.h];
   }
   function onDown(e) {
-    const st = e.target.closest('.stage'), el = e.target.closest('[data-id]');
-    if (!st) return;
-    if (!el) return;
+    let st = e.target.closest('.stage'), el = e.target.closest('[data-id]');
+    const again = () => { el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-id]'); st = el?.closest('.stage'); };
+    if (!e.target.isConnected) again();                      // le clic vient de valider un champ, qui a redessiné les zones : on reprend celle sous la souris
+    if (!st || !el) return;
     e.preventDefault();
     snap = null; document.activeElement?.blur?.();
+    // Quitter un champ vient peut-être de refaire l'onglet : la scène saisie n'existe plus, et diviser par sa taille nulle envoyait une zone « NaN » au mur.
+    if (!st.isConnected) { again(); if (!st) return; }
     const s = show(), pane = st.id === 'st-in' ? 'in' : 'out', d = pane === 'in' ? s.comp : s.output;
     if (pane === 'in' && e.shiftKey && el.classList.contains('z')) return ctx.toggleMulti?.(el.dataset.id);   // Maj+clic : sélection multiple (fusion)
     const was = selId; selId = el.dataset.id;
@@ -244,7 +259,8 @@ export function initMapping(ctx) {
   function onMove(e) {
     if (!drag) return;
     const z = cur(); if (!z) return;
-    const [px, py] = point(e, drag.st, drag.d), dx = Math.round(px - drag.start[0]), dy = Math.round(py - drag.start[1]);
+    if (!drag.st.isConnected) { drag = null; return; }
+    const [px, py] = point(e, drag.st, drag.d); if (!isFinite(px + py)) return; const dx = Math.round(px - drag.start[0]), dy = Math.round(py - drag.start[1]);
     if (drag.pane === 'in') {
       const o = drag.src;
       if (drag.quad) {                                       // coins libres : un coin seul, ou toute la forme
@@ -317,21 +333,23 @@ export function initMapping(ctx) {
       snap = z && e.target.dataset?.f?.startsWith('dst.') ? { id: z.id, dst: z.dst.map(p => [...p]) } : null;
     });
     addEventListener('pointermove', onMove);
-    addEventListener('pointerup', () => { drag = null; });
+    for (const t of ['pointerup', 'pointercancel']) addEventListener(t, () => { drag = null; refresh(); });
+    root.addEventListener('focusout', refresh);
     addEventListener('resize', () => { if (!root.hidden) overlays(); });
     root.addEventListener('change', e => {
       const t = e.target, s = show();
       if (t.dataset.res) {
         const [a, b] = t.dataset.res.split('.');
-        s[a][b] = clamp(Math.round(+t.value) || s[a][b], 16, 16384); t.value = s[a][b];
-        for (const z of s.slices) clampSrc(z);
+        const v = clamp(Math.round(+t.value) || s[a][b], 16, 16384);
+        if (a === 'comp') setComp(b, v); else s[a][b] = v;
+        t.value = s[a][b];
         ctx.commit(); render();                                       // mètres du mur et avertissement de sortie à jour
       }
       if (t.dataset.wm || t.dataset.wpitch !== undefined) {
         const v = +t.value;
         if (!(v > 0)) { render(); return; }
         if (t.dataset.wpitch !== undefined) s.pitch = clamp(v, 0.5, 40);
-        else { s.comp[t.dataset.wm] = clamp(Math.round(v * 1000 / wallPitch()), 16, 16384); for (const z of s.slices) clampSrc(z); }
+        else setComp(t.dataset.wm, clamp(Math.round(v * 1000 / wallPitch()), 16, 16384));
         ctx.commit(); render(); return;
       }
       if (t.dataset.zm) {
@@ -355,11 +373,19 @@ export function initMapping(ctx) {
         ctx.commit(); render();
       }
       if (t.dataset.on) { const z = s.slices.find(x => x.id === t.dataset.on); if (z) { z.on = t.checked; changed(false); } }
+      if (/^src\.[xywh]$/.test(t.dataset.f || '')) {                  // appliqué une fois le nombre fini : le mur ne suit pas chaque frappe
+        const z = cur(); if (!z) return; if (t.value.trim() === '') return syncFields(z);
+        // Mis à jour sur place : refaire l'onglet ici enlevait le curseur du champ suivant (Tab) et la scène sous la souris.
+        const w0 = show().comp.w, h0 = show().comp.h, grew = setField(z, t.dataset.f, t.value), { comp } = show(); if (comp.w !== w0 || comp.h !== h0) stale = true; if (grew && (comp.w > w0 || comp.h > h0)) ctx.toast(grewMsg().trim());
+        syncFields(z); for (const [k, v] of [['comp.w', comp.w], ['comp.h', comp.h]]) { const x = root.querySelector(`[data-res="${k}"]`); if (x) x.value = v; }
+        if (stale) layout();                                         // aperçu aux nouvelles proportions, sinon il débordait sur la liste des zones et prenait ses clics
+        overlays(); ctx.commit(); ctx.shapeBar?.(); refresh(); return;
+      }
       if (t.dataset.f === 'name' || t.dataset.f === 'shape') { renderSide(); ctx.shapeBar?.(); }
     });
     root.addEventListener('input', e => {
       const t = e.target, z = cur();
-      if (!t.dataset.f || !z) return;
+      if (!t.dataset.f || !z || /^src\.[xywh]$/.test(t.dataset.f)) return;
       if (t.type === 'number' && t.value === '') return;
       setField(z, t.dataset.f, t.value);
       overlays(); ctx.commit();
@@ -375,7 +401,7 @@ export function initMapping(ctx) {
       if (act === 'add-layer') { const n = newSlice(s); s.slices.push(n); pick(n.id); changed(); ctx.addLayerForZone(n); renderSide(); return; }
       if (!z) return;
       if (act === 'layer') { ctx.addLayerForZone(z); renderSide(); return; }
-      if (act === 'del') { s.slices.splice(s.slices.indexOf(z), 1); pick(s.slices[0]?.id || null); return changed(); }
+      if (act === 'del') return ctx.delZone(z);
       if (act === 'dup') {
         const n = JSON.parse(JSON.stringify(z)); n.id = uid(); n.name = z.name + ' (copie)';
         n.dst = n.dst.map(([x, y]) => [x + 20, y + 20]);

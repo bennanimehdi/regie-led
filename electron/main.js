@@ -2,6 +2,7 @@
  * Au lancement : démarre le serveur local de serve.js sur un port libre, ouvre la régie dans une fenêtre, et quand la régie
  * appelle window.open('output.html'), ouvre la sortie en plein écran sur l'écran LED (premier écran externe, ou celui choisi
  * dans le menu Sortie). Les shows et les médias de l'application installée vivent dans « Documents/Régie LED ». */
+import { writeSafeSync } from '../fichiers.js';
 import { app, BrowserWindow, screen, session, desktopCapturer, shell, ipcMain, Menu, dialog, nativeImage, Notification, powerMonitor } from 'electron';
 import path from 'node:path';
 import os from 'node:os';
@@ -15,6 +16,8 @@ import { setupUpdater } from './updater.js';
 import { bugReportUrl } from './bugreport.js';
 import { refitScheduler, sameRect } from './ecrans.js';
 import { autoHwDecode, forgetOldChoice } from './decodage.js';
+import { cautious, gpuStopped, lastResort } from './incidents.js';
+import { GFX_MODES, gfxModeOf, graphics } from './graphique.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = app.getAppPath();
@@ -34,6 +37,9 @@ app.setAppUserModelId('ma.bennanievents.regieled');
 // vidéo attendait 1 à 10 s sa place avant d'être seulement demandée, sur un ordinateur qui avait de la marge. Serveur local : pas de limite.
 app.commandLine.appendSwitch('ignore-connections-limit', 'localhost,127.0.0.1');
 app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
+// Après un arrêt du moteur graphique, Chromium interdit WebGL à la page fautive, puis abandonne la carte graphique au bout de quelques arrêts : bon
+// pour un site inconnu, mauvais pour notre propre sortie, qui restait noire jusqu'à ce qu'on la ferme (HP et Lenovo, 25/12).
+app.disableDomainBlockingFor3DAPIs();
 if (process.env.REGIE_LED_PROFILE) app.setPath('userData', process.env.REGIE_LED_PROFILE);   // essais : un 2e exemplaire à côté de l'application installée
 if (!app.requestSingleInstanceLock()) app.quit();
 
@@ -59,30 +65,22 @@ function writableDir(dir) {
 const preferredRoot = process.env.REGIE_LED_DIR || path.join(app.getPath('documents'), 'Régie LED');
 const fallbackRoot = path.join(app.getPath('home'), 'Régie LED');
 let userRoot = preferredRoot, rootMoved = false;
-if (!process.env.REGIE_LED_DIR && !writableDir(preferredRoot) && writableDir(fallbackRoot)) { userRoot = fallbackRoot; rootMoved = true; }
+/** Un refus passager (OneDrive, antivirus) ne doit pas faire changer de dossier : le travail de la veille semblait perdu. Six essais en trois secondes. */
+const writableSoon = dir => { for (let i = 0; ; i++) { if (writableDir(dir)) return true; if (i >= 5) return false; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600); } };
+if (!process.env.REGIE_LED_DIR && !writableSoon(preferredRoot) && writableDir(fallbackRoot)) { userRoot = fallbackRoot; rootMoved = true; }
 const dataDir = path.join(userRoot, 'data'), mediaDir = path.join(userRoot, 'media');
 const settingsFile = path.join(app.getPath('userData'), 'reglages-bureau.json');
 let settings = {};
 try { settings = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { /* premier lancement */ }
-const saveSettings = () => { try { fs.writeFileSync(settingsFile, JSON.stringify(settings)); } catch (e) { log.warn('Réglages non enregistrés : ' + e.message); } };
+const saveSettings = () => { try { writeSafeSync(settingsFile, JSON.stringify(settings)); } catch (e) { log.warn('Réglages non enregistrés : ' + e.message); } };
 
 /* ---------- Mode d'affichage (menu Affichage) : sur certains PC Windows avec une télé en 2e écran, la sortie se fige alors que la
  * régie continue (le Lecteur multimédia, lui, est fluide). Ces variantes du moteur d'affichage de Chromium se choisissent dans le
  * menu et s'appliquent au redémarrage ; chacune est notée dans le journal. ---------- */
-const GFX_MODES = {
-  normal: { label: 'Normal (recommandé)', sw: [] },
-  nodcomp: { label: 'Compatibilité A : sans composition directe', sw: [['disable-direct-composition']] },
-  opengl: { label: 'Compatibilité B : moteur OpenGL', sw: [['use-angle', 'gl']] },
-  novsync: { label: 'Compatibilité C : sans synchronisation verticale', sw: [['disable-gpu-vsync']] },
-};
-const gfxMode = GFX_MODES[settings.gfx] ? settings.gfx : 'normal';
-for (const [k, v] of GFX_MODES[gfxMode].sw) v == null ? app.commandLine.appendSwitch(k) : app.commandLine.appendSwitch(k, v);
-// Windows : décodage des vidéos par le processeur, sauf si l'utilisateur rallume celui de la carte graphique (menu Affichage).
-// Constaté sur un Lenovo LOQ + télé Haier en 2e écran : avec le décodage par la carte graphique, la sortie se figeait plusieurs
-// secondes sur la télé (la régie continuait, le Lecteur multimédia restait fluide) ; avec le décodage par le processeur, tout est fluide.
-// Mais sur un portable à puce Intel seule (HP i7-1165G7, 14/11), le processeur n'arrive pas à décoder une 4K + une 1440p : 24 i/s
-// et images perdues. Donc, tant que l'utilisateur n'a rien choisi : carte graphique si l'ordinateur n'a QUE des puces Intel,
-// processeur s'il a une carte NVIDIA ou AMD (cas du Lenovo LOQ). Les cartes vues sont mémorisées à chaque lancement
+const gfxMode = gfxModeOf(settings.gfx);
+// Windows : qui décode les vidéos ? Tant que l'utilisateur n'a rien choisi : la carte graphique avec une puce Intel ou une NVIDIA, le processeur avec une AMD
+// ou une carte inconnue (raisons et mesures : decodage.js). Le gel constaté sur le Lenovo LOQ (NVIDIA) venait de l'attente de l'écran, supprimée par le réglage
+// fluide (graphique.js) ; sans ce réglage (modes de compatibilité), une NVIDIA repasse au processeur. Les cartes vues sont mémorisées à chaque lancement
 // (settings.gpuVendors) ; au tout premier lancement on les lit dans Windows avant de démarrer.
 function winGpuVendors() {
   try {
@@ -93,15 +91,22 @@ function winGpuVendors() {
 if (process.platform === 'win32' && typeof settings.hwDecode !== 'boolean' && !Array.isArray(settings.gpuVendors)) {
   const v = winGpuVendors(); if (v?.length) { settings.gpuVendors = v; saveSettings(); }
 }
-const hwDecodeAuto = () => autoHwDecode(settings.gpuVendors);
+const fluidePossible = ['normal', 'd3d12'].includes(gfxModeOf(settings.gfx));
+const hwDecodeAuto = () => autoHwDecode(settings.gpuVendors, fluidePossible);
 if (process.platform === 'win32' && typeof settings.hwDecode === 'boolean' && !settings.hwDecodeRevu) {
-  const old = forgetOldChoice(settings, settings.gpuVendors?.length ? settings.gpuVendors : winGpuVendors());
+  const old = forgetOldChoice(settings, settings.gpuVendors?.length ? settings.gpuVendors : winGpuVendors(), fluidePossible);
   if (settings.hwDecodeRevu) saveSettings();
   if (old !== null) log.info(`Décodage vidéo : ancien choix « ${old ? 'carte graphique' : 'processeur'} » oublié, retour à l'automatique (${hwDecodeAuto() ? 'carte graphique' : 'processeur'})`);
 }
-const hwDecode = () => (process.platform === 'win32' ? (typeof settings.hwDecode === 'boolean' ? settings.hwDecode : hwDecodeAuto()) : true);
+const hwDecode = () => (process.platform === 'win32' ? (typeof settings.hwDecode === 'boolean' ? settings.hwDecode : hwDecodeAuto() && !cautious(settings, app.getVersion())) : true);
 const hwDecodeNow = hwDecode();                              // ce qui s'applique pour ce lancement
 if (!hwDecodeNow) app.commandLine.appendSwitch('disable-accelerated-video-decode');
+// Chromium passe au dessin logiciel après quelques arrêts du moteur graphique, et n'en revient pas : pas en plein show. Mais si la carte s'arrête sans cesse
+// même sans décoder les vidéos, le lancement suivant lui laisse ce secours (incidents.js).
+if (!lastResort(settings, app.getVersion())) app.commandLine.appendSwitch('disable-gpu-process-crash-limit');
+app.commandLine.appendSwitch('disable-domain-blocking-for-3d-apis');             // sinon Chromium peut refuser l'image à la sortie après plusieurs arrêts de la carte
+const gfx = graphics({ platform: process.platform, mode: settings.gfx, hw: hwDecodeNow });      // electron/graphique.js
+for (const [k, v] of gfx.switches) v == null ? app.commandLine.appendSwitch(k) : app.commandLine.appendSwitch(k, v);
 // Windows : Chromium arrête de dessiner une fenêtre qu'il croit cachée par d'autres ; sur un 2e écran, ce calcul peut se tromper
 // et figer la sortie. La régie n'en a pas besoin : on le coupe.
 if (process.platform === 'win32') app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
@@ -180,6 +185,7 @@ function setupOutputWindow(win, outId) {
   win.on('unresponsive', () => sysEvent('warn', `sortie « ${outId} » : la fenêtre ne répond plus`));
   win.on('responsive', () => sysEvent('info', `sortie « ${outId} » : la fenêtre répond de nouveau`));
   win.webContents.on('render-process-gone', (_e, d) => sysEvent('error', `sortie « ${outId} » : page interrompue (${d.reason})`));
+  revive(win, `sortie « ${outId} »`);
   // Journal de la régie : sur quel écran la sortie s'est vraiment ouverte (HP : elle s'ouvrait en fenêtre sur l'écran du PC,
   // par-dessus la régie, alors qu'une télé était branchée — et rien ne le disait).
   const b = win.getBounds(), on = screen.getDisplayMatching(b), choice = displayChoice(outId);
@@ -244,8 +250,9 @@ ipcMain.handle('regie:metrics', () => {
   let battery = null; try { battery = powerMonitor.isOnBatteryPower?.() ?? null; } catch { /* pas sur ce système */ }
   return { cpu: Math.round(m.reduce((a, x) => a + (x.cpu?.percentCPUUsage || 0), 0)), mem: Math.round(m.reduce((a, x) => a + (x.memory?.workingSetSize || 0), 0) / 1024),
     gpu: Math.round((m.find(x => x.type === 'GPU')?.memory?.workingSetSize || 0) / 1024), thermal, cores: os.cpus().length, memTotal: Math.round(os.totalmem() / 1048576), sysCpu: systemCpu(),
-    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow, hwDecodeBest: process.platform !== 'win32' || hwDecodeAuto(),
+    gpuCpu: Math.round(m.find(x => x.type === 'GPU')?.cpu?.percentCPUUsage || 0), onBattery: battery, hwDecode: hwDecodeNow, hwDecodeBest: process.platform !== 'win32' || (hwDecodeAuto() && !cautious(settings, app.getVersion())),
     // fréquence de l'écran où se trouve chaque fenêtre de sortie (un écran à 30 Hz ne montre que 30 images/s, quoi qu'on mesure)
+    regieHz: regieDisplay()?.displayFrequency || 0,
     outHz: Object.fromEntries([...outputs].filter(([, w]) => !w.isDestroyed()).map(([id, w]) => [id, screen.getDisplayMatching(w.getBounds())?.displayFrequency || 0])) };
 });
 ipcMain.handle('regie:prefer-capture', (_e, want) => { preferCap = { ...(want || {}), until: Date.now() + 20000 }; installCapture(false); return true; });
@@ -300,6 +307,37 @@ function logConsole(wc, who) {
   wc.on('console-message', ev => { if (ev.level === 'error' || ev.level === 'warning' || !packaged) log[ev.level === 'error' ? 'error' : ev.level === 'warning' ? 'warn' : 'info'](`[${who}] ${ev.message}` + (ev.sourceId ? ` (${path.basename(ev.sourceId)}:${ev.lineNumber})` : '')); });
   wc.on('render-process-gone', (_e, d) => log.error(`[${who}] rendu interrompu : ${d.reason}`));
 }
+/** Quitter avec une sortie ouverte : demandé avant de fermer QUOI QUE CE SOIT. Avec ⌘Q, la fenêtre de sortie se fermait pendant la question, et
+ *  « Annuler » ne la ramenait pas. La question n'arrête rien : le serveur local (dans ce même processus) continue d'envoyer les vidéos au mur. */
+let quitOk = false, askingQuit = false;
+const outputsOpen = () => [...outputs.values()].some(w => !w.isDestroyed());
+const mustAskQuit = () => !quitOk && outputsOpen();
+/** Pose la question seulement : c'est à celui qui la pose de quitter ensuite (la mise à jour doit d'abord préparer l'installation). */
+async function askQuit() {
+  if (askingQuit) return false;
+  askingQuit = true;
+  try {
+    if (regieWin?.isMinimized()) regieWin.restore();       // question attachée à une fenêtre réduite : invisible, elle bloquait toutes les suivantes
+    regieWin?.focus();
+    const { response } = await dialog.showMessageBox(regieWin || undefined, { type: 'warning', buttons: ['Quitter', 'Annuler'], defaultId: 1, cancelId: 1,
+      message: 'La sortie est ouverte.', detail: 'Quitter la Régie LED éteint aussi la fenêtre de sortie (l\'écran LED devient noir).' });
+    if (response === 0) quitOk = true;
+    return response === 0;
+  } finally { askingQuit = false; }
+}
+const askThenQuit = e => { if (mustAskQuit()) { e.preventDefault(); askQuit().then(ok => { if (ok) app.quit(); }); } };
+app.on('before-quit', askThenQuit);
+/** Page interrompue (mémoire, erreur du navigateur) : elle restait morte jusqu'à ce qu'on la rouvre à la main. Rechargée, trois fois en cinq minutes
+ *  au plus. C'est un secours : l'arrêt reste noté comme une erreur dans le journal, sa cause est à chercher. */
+function revive(win, who) {
+  const times = [];
+  win.webContents.on('render-process-gone', (_e, d) => {
+    if (d.reason === 'clean-exit') return;
+    const now = Date.now(); while (times.length && now - times[0] > 300000) times.shift();
+    if (times.length >= 3) return sysEvent('error', `${who} : arrêtée trois fois en cinq minutes, plus de relance automatique`);
+    times.push(now); setTimeout(() => { if (!win.isDestroyed()) { win.webContents.reload(); sysEvent('warn', `${who} : page relancée`); } }, 500);
+  });
+}
 function createRegieWindow() {
   regieWin = new BrowserWindow({ width: 1500, height: 940, minWidth: 1000, minHeight: 640, title: 'Régie LED', backgroundColor: '#111114', icon, show: false,
     webPreferences: { preload, contextIsolation: true, backgroundThrottling: false } });
@@ -308,13 +346,8 @@ function createRegieWindow() {
   regieWin.webContents.setWindowOpenHandler(handleWindowOpen);
   regieWin.on('unresponsive', () => sysEvent('warn', 'la régie ne répond plus'));
   regieWin.on('responsive', () => sysEvent('info', 'la régie répond de nouveau'));
-  regieWin.on('close', e => {
-    const open = [...outputs.values()].filter(w => !w.isDestroyed());
-    if (!open.length) return;
-    const r = dialog.showMessageBoxSync(regieWin, { type: 'warning', buttons: ['Quitter', 'Annuler'], defaultId: 1, cancelId: 1,
-      message: 'La sortie est ouverte.', detail: 'Quitter la Régie LED éteint aussi la fenêtre de sortie (l\'écran LED devient noir).' });
-    if (r !== 0) e.preventDefault();
-  });
+  regieWin.on('close', askThenQuit);
+  revive(regieWin, 'régie');
   regieWin.on('closed', () => { regieWin = null; for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.quit(); });
   regieWin.loadURL(srv.url + '/');
 }
@@ -328,21 +361,22 @@ const ctx = {
   openOutput: () => regieWin?.webContents.executeJavaScript('document.getElementById("open-out")?.click()').catch(() => {}),
   closeOutputs: () => { for (const w of outputs.values()) if (!w.isDestroyed()) w.close(); },
   gfxModes: () => Object.entries(GFX_MODES).map(([id, m]) => ({ id, label: m.label })), gfxMode: () => settings.gfx || 'normal',
-  setGfxMode: id => {
+  // Question posée sans bloquer (jamais showMessageBoxSync) : ce processus sert aussi les vidéos, le mur se figeait tant qu'on n'avait pas répondu.
+  setGfxMode: async id => {
     if (!GFX_MODES[id] || id === (settings.gfx || 'normal')) return;
     settings.gfx = id; saveSettings(); refreshMenu();
     log.info(`Mode d'affichage choisi : ${GFX_MODES[id].label} (au prochain démarrage)`);
-    const r = dialog.showMessageBoxSync(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
+    const { response } = await dialog.showMessageBox(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
       message: `Mode d'affichage : ${GFX_MODES[id].label}`, detail: 'Il s\'applique au redémarrage de la Régie LED (le show est enregistré).' });
-    if (r === 0) { for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.relaunch(); app.quit(); }
+    if (response === 0) { for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.relaunch(); app.quit(); }
   },
   hwDecode: () => hwDecode(),
-  setHwDecode: on => {
+  setHwDecode: async on => {
     settings.hwDecode = !!on; settings.hwDecodeRevu = true; saveSettings(); refreshMenu();
     log.info(`Décodage vidéo choisi : ${on ? 'carte graphique' : 'processeur'} (au prochain démarrage)`);
-    const r = dialog.showMessageBoxSync(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
+    const { response } = await dialog.showMessageBox(regieWin, { type: 'question', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
       message: `Décodage des vidéos : ${on ? 'par la carte graphique' : 'par le processeur'}`, detail: 'Il s\'applique au redémarrage de la Régie LED (le show est enregistré).' });
-    if (r === 0) { for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.relaunch(); app.quit(); }
+    if (response === 0) { for (const w of outputs.values()) if (!w.isDestroyed()) w.destroy(); app.relaunch(); app.quit(); }
   },
   outFs: () => outFsMode(),
   setOutFs: mode => {
@@ -359,7 +393,7 @@ const ctx = {
 };
 function refreshMenu() { Menu.setApplicationMenu(buildMenu(ctx)); }
 
-ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged, dataDir, mediaDir, hwDecode: hwDecodeNow }; });
+ipcMain.on('regie:info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged, dataDir, mediaDir, hwDecode: hwDecodeNow, fluide: gfx.fluide }; });
 ipcMain.on('regie:restart-update', () => updater?.restart());
 /** Photo de la fenêtre de la régie (bouton « ⚑ Problème ») : exactement ce que l'opérateur a devant lui. */
 ipcMain.handle('regie:capture', async () => {
@@ -404,7 +438,17 @@ function sysEvent(lvl, quoi, extra = {}) {
   log[lvl](`Système : ${quoi}`);
   try { regieWin?.webContents.send('regie:sys', { t: new Date().toISOString().slice(11, 23), quoi, ...extra }); } catch { /* fenêtre en cours de fermeture */ }
 }
-app.on('child-process-gone', (_e, d) => sysEvent('error', `processus ${d.type}${d.name ? ' (' + d.name + ')' : ''} arrêté : ${d.reason} (code ${d.exitCode})`, { processus: d.type }));
+const gpuStops = [];
+app.on('child-process-gone', (_e, d) => {
+  sysEvent('error', `processus ${d.type}${d.name ? ' (' + d.name + ')' : ''} arrêté : ${d.reason} (code ${d.exitCode})`, { processus: d.type });
+  if (d.type !== 'GPU' || d.reason === 'clean-exit') return;
+  if (!gpuStopped(gpuStops, Date.now())) return;
+  if (!hwDecodeNow) { settings.gpuSecours = app.getVersion(); saveSettings(); sysEvent('warn', 'moteur graphique arrêté plusieurs fois sans décoder de vidéo : au prochain lancement, le dessin logiciel de secours sera permis'); return; }
+  if (process.platform === 'win32' && typeof settings.hwDecode !== 'boolean') {
+    settings.gpuPrudence = { version: app.getVersion(), at: new Date().toISOString() }; saveSettings(); refreshMenu();
+    sysEvent('warn', 'moteur graphique arrêté plusieurs fois : au prochain lancement, les vidéos seront décodées par le processeur');
+  }
+});
 for (const [ev, quoi] of [['suspend', 'mise en veille'], ['resume', 'sortie de veille'], ['lock-screen', 'écran verrouillé'], ['unlock-screen', 'écran déverrouillé'],
   ['on-ac', 'chargeur branché'], ['on-battery', 'sur batterie'], ['shutdown', 'arrêt de l\'ordinateur']])
   app.whenReady().then(() => powerMonitor.on(ev, () => sysEvent('info', quoi)));
@@ -428,14 +472,15 @@ app.whenReady().then(async () => {
     if (process.platform === 'win32' && vendors.length && String(vendors) !== String(settings.gpuVendors || [])) { settings.gpuVendors = vendors; saveSettings(); refreshMenu(); }
     log.info(`Carte graphique : ${dev ? `${dev.deviceString || dev.deviceId} (pilote ${dev.driverVersion || '?'})` : 'inconnue'} — décodage vidéo ${g.video_decode}, WebGL ${g.webgl}, composition ${g.gpu_compositing}`);
   }).catch(e => log.warn('Carte graphique : état illisible (' + e.message + ')'));
-  if (rootMoved && settings.rootWarned !== userRoot) {             // prévenu une fois : les fichiers ne sont pas dans Documents
+  const otherShow = rootMoved && fs.existsSync(path.join(preferredRoot, 'data', 'show.json'));      // un show existe dans Documents : ce n'est pas lui qui s'ouvre, à dire à chaque fois
+  if (rootMoved && (otherShow || settings.rootWarned !== userRoot)) {             // sinon prévenu une fois : les fichiers ne sont pas dans Documents
     settings.rootWarned = userRoot; saveSettings();
     setTimeout(() => dialog.showMessageBox({ type: 'info', title: 'Régie LED', message: 'Shows et médias rangés dans « ' + userRoot + ' »',
-      detail: `Le dossier « ${preferredRoot} » refuse l'écriture (sous Windows : protection contre les ransomwares ou OneDrive). La régie range donc ses shows et ses médias dans « ${userRoot} ».` }).catch(() => {}), 1500);
+      detail: `Le dossier « ${preferredRoot} » refuse l'écriture (sous Windows : protection contre les ransomwares ou OneDrive). La régie range donc ses shows et ses médias dans « ${userRoot} ».${otherShow ? ' Ton show habituel est toujours dans « ' + preferredRoot + ' » : il n\'est pas perdu. Ferme la régie et relance-la dans un instant pour le retrouver.' : ''}` }).catch(() => {}), 1500);
   }
   setupPermissions();
   createRegieWindow();
-  updater = setupUpdater({ log, packaged, releasesUrl: RELEASES_URL, parent: () => regieWin, onChange: st => {
+  updater = setupUpdater({ log, packaged, releasesUrl: RELEASES_URL, parent: () => regieWin, onAir: outputsOpen, mayQuit: async () => !mustAskQuit() || askQuit(), stay: () => { quitOk = false; }, onChange: st => {
     refreshMenu();
     if (st.kind === 'available' && st.downloading && st.percent != null) { regieWin?.webContents.send('regie:update', { text: `Téléchargement de la version ${st.version} : ${st.percent} %` }); return; }
     const text = st.kind === 'downloaded' ? `Nouvelle version ${st.version} prête : menu Aide → « Redémarrer pour installer ».`

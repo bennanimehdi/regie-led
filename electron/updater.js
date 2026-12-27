@@ -16,9 +16,11 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 const { autoUpdater } = electronUpdater;
 
-export function setupUpdater({ log, packaged, releasesUrl, parent, onChange }) {
+export function setupUpdater({ log, packaged, releasesUrl, parent, onChange, onAir = () => false, mayQuit = async () => true, stay = () => {} }) {
   const mac = process.platform === 'darwin';
-  const api = { state: { kind: 'idle' }, check, restart: () => (mac ? macInstall() : autoUpdater.quitAndInstall(true, true)) };
+  const api = { state: { kind: 'idle' }, check, restart };
+  /** Sortie ouverte : la question « éteindre le mur ? » vient AVANT de lancer l'installeur (Windows le lance avant de fermer l'application). */
+  async function restart() { if (mac) return macInstall(); if (await mayQuit()) autoUpdater.quitAndInstall(true, true); }
   let manual = false, info = null, installing = false;
   const asset = (inf, ext) => (inf?.files || []).find(f => f.url.endsWith(ext) && f.url.includes('-' + process.arch + '.'));
   const assetUrl = (inf, f) => `${releasesUrl}/download/v${inf.version}/${f.url}`;
@@ -43,10 +45,11 @@ export function setupUpdater({ log, packaged, releasesUrl, parent, onChange }) {
     log.info('Mises à jour : version ' + inf.version + ' disponible');
     if (mac) {
       set({ kind: 'available', version: inf.version, downloading: false, url: dmgUrl(inf) });
-      ask({ type: 'info', buttons: ['Installer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
+      if (onAir() && !manual) return;                          // pendant un show : aucune fenêtre ; le menu Aide garde la mise à jour
+      ask({ type: 'info', buttons: ['Installer maintenant', 'Plus tard'], defaultId: 1, cancelId: 1,
         message: `Nouvelle version ${inf.version} disponible`,
         detail: 'La régie la télécharge, remplace l\'ancienne version dans Applications et redémarre (moins d\'une minute). Tes shows et médias ne sont pas touchés.\n\nÀ éviter pendant un événement : choisis « Plus tard », elle reste proposée dans le menu Aide.' })
-        .then(r => { if (r.response === 0) macInstall(); });
+        .then(r => { if (r.response === 0) restart(); });
     } else {
       set({ kind: 'available', version: inf.version, downloading: true });
       if (manual) ask({ type: 'info', message: `Nouvelle version ${inf.version} : téléchargement en cours.`, detail: 'Tu seras prévenu quand elle sera prête à installer.' });
@@ -57,12 +60,14 @@ export function setupUpdater({ log, packaged, releasesUrl, parent, onChange }) {
   autoUpdater.on('update-downloaded', inf => {
     log.info('Mises à jour : version ' + inf.version + ' prête');
     set({ kind: 'downloaded', version: inf.version });
-    ask({ type: 'info', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 0, cancelId: 1,
+    if (onAir()) return;
+    ask({ type: 'info', buttons: ['Redémarrer maintenant', 'Plus tard'], defaultId: 1, cancelId: 1,
       message: `Nouvelle version ${inf.version} prête`,
       detail: 'Elle remplace l\'ancienne version (désinstallée automatiquement) puis la régie redémarre. « Plus tard » : elle s\'installera à la fermeture de l\'application.' })
-      .then(r => { if (r.response === 0) autoUpdater.quitAndInstall(true, true); });
+      .then(r => { if (r.response === 0) restart(); });
   });
   autoUpdater.on('error', e => {
+    stay();                                                    // l'application reste ouverte : la question sera reposée avant d'éteindre le mur
     log.warn('Mises à jour : ' + (e?.message || e));
     set({ kind: 'error', message: String(e?.message || e) });
     if (manual) ask({ type: 'warning', buttons: ['Voir les versions en ligne', 'Fermer'], defaultId: 0, cancelId: 1,
@@ -108,6 +113,11 @@ export function setupUpdater({ log, packaged, releasesUrl, parent, onChange }) {
       await new Promise((ok, ko) => execFile('ditto', ['-x', '-k', zip, out], e => (e ? ko(e) : ok())));
       const name = fs.readdirSync(out).find(n => n.endsWith('.app'));
       if (!name) throw new Error('archive sans application');
+      // La question ne vient qu'ici, tout étant prêt : posée avant, l'application se fermait pendant le téléchargement, mur éteint et rien d'installé.
+      if (!await mayQuit()) {
+        installing = false; fs.rmSync(tmp, { recursive: true, force: true });
+        return set({ kind: 'available', version: info.version, downloading: false, url: dmgUrl(info) });
+      }
       const fresh = path.join(out, name), script = path.join(tmp, 'remplacer.sh');
       // Attend la fermeture de la régie, met l'ancienne de côté, copie la nouvelle (ou remet l'ancienne si la copie échoue), relance.
       fs.writeFileSync(script, `#!/bin/sh
@@ -125,7 +135,7 @@ rm -rf ${JSON.stringify(tmp)}
       spawn('/bin/sh', [script], { detached: true, stdio: 'ignore' }).unref();
       app.quit();
     } catch (e) {
-      installing = false;
+      installing = false; stay();
       parent()?.setProgressBar(-1);
       fs.rmSync(tmp, { recursive: true, force: true });
       set({ kind: 'available', version: info.version, downloading: false, url: dmgUrl(info) });
