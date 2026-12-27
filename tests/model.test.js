@@ -90,3 +90,30 @@ console.log('OK — modèle et géométrie');
   M.setDark(show, live, 'b', true); assert.deepEqual([st(), live.blackout], [[false, false, true], false]);
   assert.equal(M.isDark({ blackout: true }, 'x'), true);                                        // état d'une ancienne version, sans « dark »
 }
+
+{ // Régie rechargée : noir, exceptions, son coupé, pause et suite automatique sont retrouvés (registre G1, G2)
+  const show = M.defaultShow(), id = Object.keys(show.clips)[0], l = show.layers[0].id; show.cues.push({ id: 'q', name: 'Q', layers: {}, fade: 0, auto: 5, sceneId: show.sceneId });
+  const saved = { sceneId: show.sceneId, layers: { [l]: { clipId: id, t0: 5, pausedAt: 9 }, parti: { clipId: id, t0: 1 } }, blackout: true, dark: { main: false, supprimee: true }, mute: true, cue: 0, autoAt: 77, beat0: 3 };
+  const r = M.restoreLive(show, JSON.parse(JSON.stringify(saved)));
+  assert.deepEqual([r.blackout, r.dark, r.mute, r.cue, r.autoAt, r.beat0], [true, { main: false }, true, 0, 77, 3]);
+  assert.deepEqual(Object.keys(r.layers), [l]); assert.equal(r.layers[l].pausedAt, 9);
+  assert.equal(M.restoreLive(show, null).blackout, false); assert.equal(M.restoreLive(show, { ...saved, cue: 4 }).autoAt, undefined);
+}
+{ // Zone fusionnée ou supprimée : toutes les scènes, les clips et les sorties suivent (registre G6)
+  const show = M.defaultShow(), [a, b] = Object.values(show.clips), sc = M.newScene(show); show.scenes.push(sc);
+  sc.layers[0].zone = 'z'; a.zone = 'z'; a.frameZones = ['z', 'autre', 'y']; b.frameZones = ['z']; show.quick[0] = b.id; b.zone = 'z';
+  const o = M.newOutput(show, 'D'); o.mode = 'zone'; o.zoneId = 'z'; show.outputs.push(o);
+  const f = JSON.parse(JSON.stringify(show)); M.replaceZones(f, ['z', 'y'], 'n');
+  assert.deepEqual([f.scenes[1].layers[0].zone, f.clips[a.id].zone, f.clips[a.id].frameZones, f.outputs[1].zoneId, f.outputs[1].mode], ['n', 'n', ['n', 'autre'], 'n', 'zone']);
+  M.replaceZones(show, ['z']);
+  assert.deepEqual([sc.layers[0].zone, a.zone, a.frameZones, b.frameZones, b.zone, o.zoneId, o.mode], ['', '', ['autre', 'y'], ['-'], 'all', '', 'comp']);
+}
+{ // Raccourci d'une scène disparue : supprimé, il agirait sinon dans toutes (M12r). Identifiants dangereux : remplacés partout. Suite auto bornée.
+  const show = M.defaultShow(), l = show.layers[0], x = 'a"><img src=x>';
+  show.keys = [{ code: 'F1', action: 'col', target: '1', scene: 'partie' }, { code: 'F2', action: 'col', target: '1', scene: show.sceneId }, { code: 'F3', action: 'black' }];
+  show.clips[x] = { ...M.newClip('gen'), id: x }; show.cells[l.id][5] = x; show.cues.push({ id: 'q', layers: { [l.id]: x }, auto: 9e9 });
+  const n = M.normalizeShow(JSON.parse(JSON.stringify(show))), nid = n.cells[l.id][5];
+  assert.deepEqual(n.keys.map(k => k.code), ['F2', 'F3']);
+  assert.ok(/^[\w-]+$/.test(nid) && n.clips[nid]?.id === nid && n.cues[0].layers[l.id] === nid && !JSON.stringify(n).includes('<img'));
+  assert.equal(n.cues[0].auto, M.AUTO_MAX);
+}

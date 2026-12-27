@@ -90,6 +90,7 @@ test('aperçu miroir : seulement sortie ouverte et scène lourde, et il reste un
   assert.equal(ecoStep(st, { open: true, px: 0 }, 50000), true);
   assert.equal(ecoStep(st, { open: true, px: 0 }, 63000), false);
   assert.equal(ecoStep(st, { open: false, px: 9e9 }, 65000), false);
+  assert.equal(ecoStep(st, { open: true, px: 0, weak: true }, 66000), true); assert.equal(ecoStep(st, { open: false, px: 0, weak: true }, 67000), false);
 });
 test('vrai journal rejoué (9 min, vidéos à 2×, deux à-coups) : jamais « risque de coupure », jamais marge épuisée', () => {
   const rows = JSON.parse(readFileSync(new URL('./journal-mac.json', import.meta.url))), st = newHealth(), mg = newMargin();
@@ -104,4 +105,17 @@ test('vrai journal rejoué (9 min, vidéos à 2×, deux à-coups) : jamais « ri
     if (m?.level && m.level !== 'ok') low++;
   }
   assert.ok(n > 400); assert.ok(warns <= 6, warns + ' secondes « à surveiller »'); assert.equal(low, 0);
+});
+
+test('puce graphique saturée : dit en clair, jamais présenté comme un rythme normal', () => {
+  const st = newHealth(); let r; for (let i = 0; i < 12; i++) r = outHealth(st, { fps: 30, hz: 60, h: { allege: true, sature: true, videos: 6 } });
+  assert.equal(r.lvl, 'warn'); assert.match(r.why.join(), /trop de vidéos/); assert.ok(!/exprès/.test(r.info || ''));
+});
+test('sorties à 15 images/s exprès : dit clairement, sans crier au risque de coupure ni aux saccades', () => {
+  const st = newHealth(); let r; for (let i = 0; i < 12; i++) r = outHealth(st, { fps: 15, hz: 60, h: { allege: true, profond: true, sature: true, videos: 6 } });
+  assert.equal(r.lvl, 'warn'); assert.equal(r.ref, 15); assert.match(r.why.join(), /15 images\/s/);
+});
+test('écran retour calme à 15 images/s : voyant vert, une information et pas « trop de vidéos »', () => {
+  const st = newHealth(); let r; for (let i = 0; i < 8; i++) r = outHealth(st, { fps: 15, hz: 60, h: { allege: true, profond: true, sature: true, calme: true, videos: 0, vids: [], late: 0, dropped: 0, lost: 0 } });
+  assert.equal(r.lvl, 'ok'); assert.deepEqual(r.why, []); assert.match(r.info, /écran retour sans vidéo/);
 });

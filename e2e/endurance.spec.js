@@ -142,6 +142,9 @@ test('écran retour : la vidéo de repos joue sans être relancée à chaque ima
   expect(r.pauses).toBe(0); expect(r.seeks).toBeLessThan(3); expect(r.joue).toBe(true);
 });
 
+const charges = [];      // diagnostic : CHARGE=n, n programmes qui calculent sans arrêt à côté (antivirus, mise à jour)
+test.beforeAll(async () => { const { spawn } = await import('node:child_process'); for (let i = 0; i < +(process.env.CHARGE || 0); i++) charges.push(spawn('node', ['-e', 'const f = Date.now() + 900000; while (Date.now() < f);'], { stdio: 'ignore' })); });
+test.afterAll(() => { for (const p of charges) p.kill(); });
 test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré calé ; vignettes justes ; chrono relancé aussi sur le retour @critical', async () => {
   await load([{ x: 0, y: 0, w: 900, h: 500 }, { x: 900, y: 0, w: 900, h: 500 }], [[['a', 'b'], 0], [['b', 'a'], 1]]);      // zones bord à bord
   const ids = await regie.evaluate(async () => {
@@ -155,15 +158,23 @@ test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré cal�
   await regie.reload(); await expect(regie.locator('#grid .cell[data-clip]').first()).toBeVisible();
   const W = { main: await openOut() };
   for (const id of ['zone', 'salle', 'retour']) { [W[id]] = await Promise.all([app.waitForEvent('window', { timeout: 20_000 }), regie.evaluate(i => { globalThis.open('output.html?out=' + i); }, id)]); await W[id].waitForFunction(() => globalThis.__eng?.show); await petite(); }
+  for (const w of Object.values(W)) await w.evaluate(() => { const e = globalThis.__eng, L = globalThis.__notes = [], w = x => { L.push([Date.now(), x]); if (L.length > 150) L.shift(); }, n = e.note; e.note = (...a) => { w(a.join(' ')); return n?.apply(e, a); };
+  const t = globalThis.setInterval(() => { const s = [...e.sources.values()].find(x => x.src.v)?.src; if (!s) return; globalThis.clearInterval(t); const P = Object.getPrototypeOf(s), k = P.seekLate; P.seekLate = function (x) { const a = this.v.currentTime; k.call(this, x); w(`${this.clip?.name} déplacée de ${a.toFixed(2)} à ${this.v.currentTime.toFixed(2)} s, départ dans ${this.meetAt ? Math.round(this.meetAt - performance.now()) : 0} ms, chargement connu ${Math.round(e.loadMs || 0)} ms`); }; }, 50); });      // journal interne : dit pourquoi un écart est resté
+  // Surveillance sans aucune lecture d'image : un trou noté ici vient de l'application ou de l'ordinateur, pas de l'essai (lire() attend la carte graphique).
+  for (const w of Object.values(W)) await w.evaluate(() => { let l = performance.now(); const f = () => { const n = performance.now(); if (n - l > 700) { const t = Date.now(); globalThis.setTimeout(() => { const lu = globalThis.__notes.some(([d, x]) => /^lecture/.test(x) && Math.abs(d - t) < n - l + 200); globalThis.__notes.push([t, `TROU de ${Math.round(n - l)} ms sans image${lu ? ' (relecture par l\'essai)' : ''}`]); if (!lu) (globalThis.__trous ||= []).push(Math.round(n - l)); }, 0); } l = n; globalThis.requestAnimationFrame(f); }; globalThis.requestAnimationFrame(f); });
+  if (process.env.PLANCHER) for (const w of Object.values(W)) await w.evaluate(p => { const e = globalThis.__eng; let v = 0; Object.defineProperty(e, 'loadMs', { get: () => Math.max(v, p / 1.25), set: x => { v = x; } }); }, +process.env.PLANCHER);      // diagnostic : préparation minimale (ms) d'une vidéo ouverte en cours de route
+  for (const k of (process.env.SANS || '').split(',').filter(Boolean)) for (const w of Object.values(W)) await w.evaluate(k => { globalThis.__eng[k] = false; }, k);      // diagnostic : SANS=gated (file d'ouverture), SANS=quickNudge (relance rapide)
   const reads = id => W[id].evaluate(() => [...globalThis.__eng.sources.values()].filter(e => e.src.v && e.src.ready && !e.src.v.paused).map(e => e.src.clip.name).sort().join());
   await column(0);
   for (const [id, want] of [['main', 'a,b'], ['zone', 'a'], ['salle', 'b'], ['retour', '']]) await expect.poll(() => reads(id), { timeout: 15_000, message: id }).toBe(want);
+  await regie.waitForTimeout(+(process.env.RETARD || 0));      // diagnostic : change l'endroit de la boucle où la colonne suivante s'ouvre (900 = juste avant la fin, HP chargé)
   await column(1);
   for (const [id, want] of [['main', 'a,b'], ['zone', 'b'], ['salle', 'a']]) await expect.poll(() => reads(id), { timeout: 15_000, message: id }).toBe(want);
   // Calque masqué puis remontré : sa vidéo repart au même endroit que sur le mur (boucle de 4 s).
-  await W.salle.evaluate(() => { globalThis.__eng.hideLayers = new Set(); }); await expect.poll(() => reads('salle'), { timeout: 10_000 }).toBe('a,b'); await W.salle.waitForTimeout(1500);
+  await W.salle.evaluate(() => { globalThis.__eng.hideLayers = new Set(); }); await expect.poll(() => reads('salle'), { timeout: 10_000 }).toBe('a,b').catch(async e => { throw new Error(e.message + '\nétat : ' + await W.salle.evaluate(() => { const e = globalThis.__eng, n = Date.now(); return JSON.stringify({ perdu: e.lost, porte: [e.gate.rounds.length, e.gate.pending(n)], v: [...e.sources.values()].map(({ src }) => [src.clip.name, src.v?.readyState, src.v?.error?.code, src.v?.paused, src.v?.seeking, src.v?.currentTime, ['ready', 'failed', 'waiting', 'opened', 'idle', 'stilled', 'covered', 'renew', 'stale'].filter(p => src[p]).join('+')]) }); })); }); await W.salle.waitForTimeout(1500);
   const at = id => W[id].evaluate(l => { const e = globalThis.__eng, v = e.sources.get(e.rt[l].cur.sid).src.v; return (v.currentTime - Date.now() / 1000) % 4; }, ids.l0);
-  const gap = Math.abs(await at('main') - await at('salle')) % 4; expect(Math.min(gap, 4 - gap)).toBeLessThan(leger ? 1 : 0.5);      // sans carte graphique, chaque bouclage prend du retard
+  const gap = Math.abs(await at('main') - await at('salle')) % 4; console.log('ECART', Math.min(gap, 4 - gap).toFixed(3), 'charge ' + (process.env.CHARGE || 0), JSON.stringify(await Promise.all(['main', 'salle'].map(id => W[id].evaluate(() => (globalThis.__notes || []).filter(([, x]) => /allégé|rejoint|recalée|déplacée/.test(x)).map(([t, x]) => ((t - Date.now()) / 1000).toFixed(1) + ' ' + x))))));
+  if (Math.min(gap, 4 - gap) > 0.3) for (const id of ['main', 'salle']) console.log(id, await W[id].evaluate(() => (globalThis.__notes || []).slice(-25).map(([t, x]) => `-${((Date.now() - t) / 1000).toFixed(1)} s ${x}`).join(' | '))); console.log('écart entre les deux sorties (s) :', Math.min(gap, 4 - gap).toFixed(2)); expect(Math.min(gap, 4 - gap)).toBeLessThan(leger ? 1 : 0.5);      // sans carte graphique, chaque bouclage prend du retard
   // Vignette « salle » de l'onglet Outputs : le calque masqué n'y apparaît pas, même quand la régie reçoit l'image du mur.
   await regie.locator('[data-tab="outputs"]').first().click(); await regie.waitForTimeout(1500);
   const seen = await regie.evaluate(() => new Promise(ok => globalThis.requestAnimationFrame(() => { const p = i => { const c = globalThis.document.querySelector(`canvas[data-outcv="${i}"]`), x = new globalThis.OffscreenCanvas(1, 1).getContext('2d'); x.drawImage(c, c.width * 0.2, c.height * 0.1, 1, 1, 0, 0, 1, 1); return Math.max(...x.getImageData(0, 0, 1, 1).data.slice(0, 3)) > 60; }; ok([p('main'), p('salle')]); })));
@@ -174,7 +185,19 @@ test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré cal�
   await expect.poll(() => t0('retour')).toBe(0); await regie.waitForTimeout(700); await column(0); await regie.waitForTimeout(500);
   expect(await t0('retour')).toBe(0);
   // « Noir » : toutes les sorties s'éteignent, l'écran retour et son chrono aussi ; puis tout revient et le chrono n'a pas bougé.
-  const lit = id => W[id].evaluate(() => new Promise(ok => globalThis.requestAnimationFrame(() => { const c = globalThis.__eng.canvas, x = new globalThis.OffscreenCanvas(160, 90).getContext('2d'); x.drawImage(c, 0, 0, 160, 90); ok(Math.max(...x.getImageData(0, 0, 160, 90).data.filter((_, i) => i % 4 < 3)) > 40); })));
+  // Huit images de suite, la plus claire : une sortie allégée ne dessine pas à chaque rafraîchissement, et entre deux dessins le canvas se relit vide (HP à 15 : faux noir). Pour le noir, c'est plus sévère.
+  // Fenêtre qui ne reçoit plus aucune image (HP, 26/12 : écran retour muet 10 s) : l'échec dit laquelle, et dans quel état sont les autres.
+  const etatFenetre = id => Promise.race([W[id].evaluate(async () => {
+    const e = globalThis.__eng, t = performance.now(); let n = 0; const f = () => { n++; globalThis.requestAnimationFrame(f); }; globalThis.requestAnimationFrame(f); await new Promise(ok => globalThis.setTimeout(ok, 1000));
+    return { images_1s: n, attente_ms: Math.round(performance.now() - t), visible: globalThis.document.visibilityState, focus: globalThis.document.hasFocus(), perdu: e.lost, contexte: e.gl.isContextLost(), construit: e.rebuilt, taille: [e.canvas.width, e.canvas.height], sources: [...e.sources.values()].map(({ src: s }) => [s.clip?.name, s.v?.readyState, s.v?.paused, s.v?.seeking]), journal: (globalThis.__notes || []).filter(x => Date.now() - x[0] < 15000).map(([t, x]) => `-${((Date.now() - t) / 1000).toFixed(1)} s ${x}`) };
+  }), new Promise(ok => setTimeout(() => ok('page bloquée : ne répond plus du tout'), 4000))]).catch(e => e.message.slice(0, 160));
+  const constat = async id => {
+    const x = {}; for (const k of [id, ...Object.keys(W).filter(k => k !== id)]) x[k] = await etatFenetre(k);
+    x.fenetres = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map(w => [w.webContents.getURL().replace(/^.*\//, ''), w.isVisible(), w.isMinimized(), w.isFocused(), w.isFullScreen(), JSON.stringify(w.getBounds())]));
+    x.processus = await app.evaluate(({ app: a }) => a.getAppMetrics().map(m => [m.type, m.pid, Math.round(m.cpu.percentCPUUsage), Math.round((m.memory.privateBytes || m.memory.workingSetSize) / 1024)])); return JSON.stringify(x);
+  };
+  const lit = async id => { const t = setTimeout(async () => console.log(`⚠ ${id} : aucune image depuis 5 s · état : ${await constat(id)}`), 5000); try { return await lire(id); } finally { clearTimeout(t); } };
+  const lire = id => W[id].evaluate(async () => { const c = globalThis.__eng.canvas, x = new globalThis.OffscreenCanvas(160, 90).getContext('2d'); let m = 0; for (let k = 0; k < 8; k++) { const t0 = performance.now(); await new Promise(ok => globalThis.requestAnimationFrame(ok)); const t1 = performance.now(); x.drawImage(c, 0, 0, 160, 90); m = Math.max(m, ...x.getImageData(0, 0, 160, 90).data.filter((_, i) => i % 4 < 3)); const t2 = performance.now(); if (t2 - t0 > 300) globalThis.__notes?.push([Date.now(), `lecture ${k + 1} : ${Math.round(t1 - t0)} ms pour recevoir l'image, ${Math.round(t2 - t1)} ms pour la relire`]); if (m > 40) break; } return m > 40; });      // allumée dès la première image claire : relire attend la carte graphique, 2 à 4 s par image sur le HP (l'essai bloquait lui-même la fenêtre)
   const all = v => Promise.all(Object.keys(W).map(id => expect.poll(() => lit(id), { timeout: 10_000, message: id }).toBe(v)));
   await all(true); await regie.locator('#blackout').click(); await all(false);
   // Pendant le noir, une seule sortie rallumée (menu ▾), les autres restent éteintes ; l'onglet Outputs le montre et peut l'inverser.
@@ -191,6 +214,7 @@ test('plusieurs sorties : chacune ne lit que ses vidéos ; calque remontré cal�
   await regie.locator('#blackout-more').click(); await regie.locator('#dark-menu [data-dark="salle"]').click(); await state({ salle: false, main: true, zone: true, retour: true });
   await regie.locator('#blackout').click(); await all(false); await regie.locator('#blackout').click(); await all(true);
   expect(errors).toEqual([]);
+  console.log('fenêtres sans image plus de 0,7 s, hors relecture par l\'essai (ms) :', JSON.stringify(Object.fromEntries(await Promise.all(Object.entries(W).map(async ([id, w]) => [id, await w.evaluate(() => globalThis.__trous || [])])))));
 });
 
 test('serveur local : pas de limite de 6 connexions (une vidéo attendait jusqu’à 10 s sa place)', async () => {

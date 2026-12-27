@@ -1,10 +1,12 @@
 /* Régie LED — côté régie de la télécommande Wi-Fi (voir remote.js) : envoie l'état des boutons et les miniatures, reçoit les ordres,
  * et dessine le panneau « Télécommande » des Réglages. Rien ne tourne tant que la télécommande n'est pas activée. */
 import { qrSvg } from './qr.js';
+import { lu } from './lu.js';
 
 const API = '/api/telecommande', W = 240, H = 135, VIEW_W = 400;
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const post = (p, body) => fetch(API + p, { method: 'POST', body });
+const envoi = (p, body) => post(p, body).then(r => lu(r, true));         // envoi répété : la réponse ne sert pas
 
 /** deps : { state(), order(o), thumbOf(clipId) → { key, load() → <img> } | null, toast, log, panel() → élément } */
 export function initRemoteHost(deps) {
@@ -17,7 +19,7 @@ export function initRemoteHost(deps) {
     for (const [id, c] of Object.entries(s.clips)) { const k = minis.get(id); if (k && k[0] !== '!') c.m = k; }
     const txt = JSON.stringify(s); if (txt === last) return;
     sending = true;
-    try { if ((await post('/etat', txt)).ok) last = txt; } catch { /* serveur occupé : au prochain passage */ } finally { sending = false; }
+    try { if ((await envoi('/etat', txt)).ok) last = txt; } catch { /* serveur occupé : au prochain passage */ } finally { sending = false; }
   }
   /** Miniatures : une à la fois, et seulement si un téléphone regarde. */
   async function pumpThumbs() {
@@ -31,7 +33,7 @@ export function initRemoteHost(deps) {
           const k = Math.max(W / img.naturalWidth, H / img.naturalHeight), w = img.naturalWidth * k, h = img.naturalHeight * k;
           cv.getContext('2d').drawImage(img, (W - w) / 2, (H - h) / 2, w, h);
           const blob = await new Promise(ok => cv.toBlob(ok, 'image/jpeg', 0.75));
-          if (!blob || !(await post('/mini?id=' + encodeURIComponent(id), blob)).ok) throw new Error('refusée');
+          if (!blob || !(await envoi('/mini?id=' + encodeURIComponent(id), blob)).ok) throw new Error('refusée');
           minis.set(id, t.key);
         } catch { minis.delete(id); if (es?.readyState === 1) minis.set(id, '!' + t.key); }
       }
@@ -66,10 +68,10 @@ export function initRemoteHost(deps) {
     if (s.cv.width !== w || s.cv.height !== h) { s.cv.width = w; s.cv.height = h; }
     s.cv.getContext('2d').drawImage(s.big, 0, 0, w, h);
     s.cv.toBlob(async b => {
-      try { if (b && (b.size !== s.size || now - s.sent > 900)) { s.size = b.size; s.sent = now; await post('/image?v=' + v, b); } } catch { /* image suivante */ } finally { s.busy = false; }      // image fixe : une par seconde suffit
+      try { if (b && (b.size !== s.size || now - s.sent > 900)) { s.size = b.size; s.sent = now; await envoi('/image?v=' + v, b); } } catch { /* image suivante */ } finally { s.busy = false; }      // image fixe : une par seconde suffit
     }, 'image/jpeg', 0.6);
   }
-  setInterval(() => { if (es?.readyState === 1) post('/vivant').catch(() => {}); }, 1000);      // sans ce signe de vie, le téléphone se bloque
+  setInterval(() => { if (es?.readyState === 1) envoi('/vivant').catch(() => {}); }, 1000);      // sans ce signe de vie, le téléphone se bloque
   setInterval(() => push(), 200); setInterval(pumpThumbs, 3000);
 
   async function refresh(body) {

@@ -66,6 +66,7 @@ async function order(o, mark) {
   try {
     const r = await fetch('/api/ordre', { method: 'POST', headers: { 'X-Cle': key, 'Content-Type': 'application/json' }, body: JSON.stringify({ ...o, t: performance.now() + offset }), signal: c.signal });
     if (!r.ok) throw Object.assign(new Error((await r.json().catch(() => ({}))).error || 'Refusé'), { clear: true });
+    r.arrayBuffer().catch(() => {});                        // réponse lue même si elle ne sert pas : sinon elle reste en mémoire
   } catch (e) { wait = ''; paint(); note(e.clear ? e.message : 'Pas de réponse : regarde le mur avant de réappuyer.', true); } finally { clearTimeout(tm); }
   setTimeout(() => { if (wait === mark) { wait = ''; paint(); } }, 1500);
 }

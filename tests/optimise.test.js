@@ -144,16 +144,18 @@ test('mur agrandi : la copie trop petite est refaite plus grande ; tidy() retire
   o.stop(); await fsp.rm(dir, { recursive: true, force: true });
 });
 
-test('sans convertisseur : fonction désactivée, rien ne plante', () => {
-  const o = createOptimiser({ ffmpeg: null, mediaDir: os.tmpdir(), store: {}, save: () => {} });
+test('sans convertisseur : fonction désactivée, rien ne plante', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-led-opt-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const o = createOptimiser({ ffmpeg: null, mediaDir: dir, store: {}, save: () => {} });
   o.add('x.mp4'); o.pause(true); o.pause(false); o.setComp({ w: 10, h: 10 });
   assert.equal(o.status().available, false);
   assert.deepEqual(Object.keys(o.status().files), []);
 });
 
-test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîmé', () => {
+test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîmé', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-led-opt-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = { opt: JSON.parse('{"__proto__": {"file": "x.mp4"}}') }, before = ({}).file;
-  const o = createOptimiser({ ffmpeg: FFMPEG || process.execPath, mediaDir: os.tmpdir(), store, save: () => {} });
+  const o = createOptimiser({ ffmpeg: FFMPEG || process.execPath, mediaDir: dir, store, save: () => {} });
   o.add('__proto__'); o.rename('a.mp4', '__proto__'); o.forget('constructor');
   assert.equal(({}).file, before);
   assert.equal(Object.getPrototypeOf(store.opt), null);
@@ -165,4 +167,44 @@ test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîm�
   o.forget('b.mp4');
   assert.deepEqual(Object.keys(store.opt), []);
   o.stop();
+});
+
+// Convertisseur simulé, lent et réglable : les essais ci-dessous portent sur l'enchaînement, pas sur l'image (registre A2, A3, S6, S7).
+const FAUX = process.platform !== 'win32';
+function faux(hashMs = 0) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-opt-')), store = {}, bin = path.join(dir, 'faux.sh'), trace = path.join(dir, 'trace');
+  fs.writeFileSync(bin, `#!/bin/sh
+for a; do last="$a"; done
+case "$*" in
+  *-progress*|*libx264*) echo x >> "${trace}"; w=$(echo "$last" | sed -E 's/.*-([0-9]+x[0-9]+)\\.mp4$/\\1/'); echo "$w" > "$last"; i=0; while [ $i -lt 12 ]; do echo "out_time_us=500000"; sleep 0.05; i=$((i+1)); done; exit 0;;
+esac
+s=3840x2160; case "$last" in *en-cours*) s=$(cat "$last");; esac
+echo "  Duration: 00:00:10.00, start: 0" >&2; echo "  Stream #0:0: Video: h264 (High), yuv420p, $s, 30 fps" >&2; exit 1
+`, { mode: 0o755 });
+  const o = createOptimiser({ ffmpeg: bin, mediaDir: dir, store, save: () => {} }); o.setHasher(async () => { await new Promise(r => setTimeout(r, hashMs)); return 'abcdef0123456789abcdef'; });
+  o.setComp({ w: 1026, h: 769 }); fs.writeFileSync(path.join(dir, 'a.mp4'), 'x');
+  return { dir, store, o, lancees: () => (fs.existsSync(trace) ? fs.readFileSync(trace, 'utf8').split('\n').length - 1 : 0), job: n => o.status().files[n]?.job, fin: async () => { o.stop(); await fsp.rm(dir, { recursive: true, force: true }); } };
+}
+const pause = ms => new Promise(r => setTimeout(r, ms));
+
+test('A2 : sortie ouverte pendant l’examen d’une vidéo, aucune conversion ne démarre', { skip: !FAUX && 'script shell' }, async () => {
+  const f = faux(300); f.o.add('a.mp4'); await until(() => f.job('a.mp4') === 'examen'); f.o.pause(true);
+  await pause(900); assert.equal(f.lancees(), 0); assert.equal(f.job('a.mp4'), 'attente');
+  f.o.pause(false); await until(() => f.o.status().files['a.mp4']?.url && !f.job('a.mp4')); await f.fin();
+  const g = faux(300); g.o.add('a.mp4'); await until(() => g.job('a.mp4') === 'examen'); g.o.stop(); await pause(700); assert.equal(g.lancees(), 0, 'rien après l’arrêt'); await g.fin();
+});
+test('A3 : vidéo supprimée pendant sa conversion, tout s’arrête sans erreur', { skip: !FAUX && 'script shell' }, async () => {
+  const f = faux(); f.o.add('a.mp4'); await until(() => f.job('a.mp4') === 'conversion'); fs.rmSync(path.join(f.dir, 'a.mp4')); f.o.forget('a.mp4');
+  await pause(900); assert.equal(f.o.status().files['a.mp4'], undefined); assert.deepEqual(fs.readdirSync(path.join(f.dir, '.optimise')), []);
+  fs.writeFileSync(path.join(f.dir, 'b.mp4'), 'x'); f.o.add('b.mp4'); await until(() => f.o.status().files['b.mp4']?.url && !f.job('b.mp4')); await f.fin();      // la file continue
+});
+test('S6 : vidéo renommée pendant l’attente ou la conversion, la copie suit', { skip: !FAUX && 'script shell' }, async () => {
+  const f = faux(); fs.writeFileSync(path.join(f.dir, 'b.mp4'), 'y'); f.o.add('a.mp4'); f.o.add('b.mp4'); await until(() => f.job('a.mp4') === 'conversion');
+  for (const [a, b] of [['a.mp4', 'a2.mp4'], ['b.mp4', 'b2.mp4']]) { fs.renameSync(path.join(f.dir, a), path.join(f.dir, b)); f.o.rename(a, b); }
+  await until(() => ['a2.mp4', 'b2.mp4'].every(n => f.o.status().files[n]?.url && !f.job(n)));
+  assert.deepEqual(Object.keys(f.o.status().files).sort(), ['a2.mp4', 'b2.mp4']); await f.fin();
+});
+test('S7 : mur agrandi pendant une conversion, la copie est refaite à la bonne taille', { skip: !FAUX && 'script shell' }, async () => {
+  const f = faux(); f.o.add('a.mp4'); await until(() => f.job('a.mp4') === 'conversion'); f.o.setComp({ w: 2560, h: 1024 });
+  await until(() => { const x = f.o.status().files['a.mp4']; return x?.w === 2560 && !x.job; }); await f.fin();
 });
