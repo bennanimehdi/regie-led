@@ -144,16 +144,18 @@ test('mur agrandi : la copie trop petite est refaite plus grande ; tidy() retire
   o.stop(); await fsp.rm(dir, { recursive: true, force: true });
 });
 
-test('sans convertisseur : fonction désactivée, rien ne plante', () => {
-  const o = createOptimiser({ ffmpeg: null, mediaDir: os.tmpdir(), store: {}, save: () => {} });
+test('sans convertisseur : fonction désactivée, rien ne plante', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-led-opt-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const o = createOptimiser({ ffmpeg: null, mediaDir: dir, store: {}, save: () => {} });
   o.add('x.mp4'); o.pause(true); o.pause(false); o.setComp({ w: 10, h: 10 });
   assert.equal(o.status().available, false);
   assert.deepEqual(Object.keys(o.status().files), []);
 });
 
-test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîmé', () => {
+test('nom de fichier piégé (« __proto__ ») : simple clé, aucun objet abîmé', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'regie-led-opt-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const store = { opt: JSON.parse('{"__proto__": {"file": "x.mp4"}}') }, before = ({}).file;
-  const o = createOptimiser({ ffmpeg: FFMPEG || process.execPath, mediaDir: os.tmpdir(), store, save: () => {} });
+  const o = createOptimiser({ ffmpeg: FFMPEG || process.execPath, mediaDir: dir, store, save: () => {} });
   o.add('__proto__'); o.rename('a.mp4', '__proto__'); o.forget('constructor');
   assert.equal(({}).file, before);
   assert.equal(Object.getPrototypeOf(store.opt), null);

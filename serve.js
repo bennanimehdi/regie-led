@@ -20,6 +20,14 @@ import { createDiagnostic, PB_ID, PB_FILE } from './diagnostic.js';
 import { createRemote } from './remote.js';
 import { bytes, planOf } from './morceaux.js';
 
+/** Tables « nom de fichier → fiche » : refaites (sans prototype) plutôt que modifiées par un nom venu de l'extérieur. */
+const table = entries => Object.assign(Object.create(null), Object.fromEntries(entries));
+const without = (t, name) => table(Object.entries(t).filter(([k]) => k !== name));
+const put = (t, name, v) => table([...Object.entries(t).filter(([k]) => k !== name), [name, v]]);
+/** La fiche suit le fichier renommé. */
+const moved = (t, from, to) => (Object.hasOwn(t, from) ? put(without(t, from), to, t[from]) : t);
+/** L'ancien nom, et tous ceux qui y menaient, mènent au nouveau ; le nouveau ne mène plus nulle part. */
+const redirect = (t, from, to) => without(put(table(Object.entries(t).map(([k, v]) => [k, v === from ? to : v])), from, to), to);
 const DEFAULT_ROOT = path.dirname(fileURLToPath(import.meta.url));
 
 
@@ -371,7 +379,7 @@ export function startServer(opts = {}) {
       }
     });
     const limit = Date.now() - 86400000;
-    for (const [dir, re] of [[MEDIA, /^\.envoi-/], [DATA, /^pages-|\.\d+-\d+\.tmp$/], [PRES, /\.envoi$/], [path.dirname(WORK), new RegExp('^' + path.basename(WORK) + '(-|$)')]])
+    for (const [dir, re] of [[MEDIA, /^\.envoi-/], [DATA, /^(?:pages-.*|.*\.\d+-\d+\.tmp)$/], [PRES, /\.envoi$/], [path.dirname(WORK), new RegExp('^' + path.basename(WORK) + '(-|$)')]])
       for (const f of await fsp.readdir(dir).catch(() => [])) {
         if (!re.test(f)) continue;
         const st = await fsp.stat(path.join(dir, f)).catch(() => null);
@@ -692,7 +700,7 @@ export function startServer(opts = {}) {
               final = await uniqueName(name);
               await fsp.rename(tmp, path.join(MEDIA, final));
               const st = await fsp.stat(path.join(MEDIA, final));
-              idx.media[final] = { size, mtime: Math.round(st.mtimeMs), hash, lastUsed: Date.now() }; delete idx.alias[final]; saveIdx();
+              idx.media = put(idx.media, final, { size, mtime: Math.round(st.mtimeMs), hash, lastUsed: Date.now() }); idx.alias = without(idx.alias, final); saveIdx();
             });
             if (dup) return send(res, 200, { ok: true, name: final, url: '/media/' + encodeURIComponent(final), dup });
             if (isVideo(final)) opt.add(final);                         // vidéo lourde (4K, H.265…) : copie allégée en arrière-plan
@@ -738,12 +746,10 @@ export function startServer(opts = {}) {
             if (f === name) return f;
             const before = JSON.stringify(idx.alias); await fsp.rename(path.join(MEDIA, name), path.join(MEDIA, f));
             // Les autres shows citent encore l'ancien nom, ou un doublon qui y menait : tous mènent au nouveau.
-            for (const [k, v] of Object.entries(idx.alias)) if (v === name) idx.alias[k] = f;
-            idx.alias[name] = f; delete idx.alias[f];
-            if (idx.media[name]) { idx.media[f] = idx.media[name]; delete idx.media[name]; }
+            idx.alias = redirect(idx.alias, name, f); idx.media = moved(idx.media, name, f);
             opt.rename(name, f);
             try { await flushIdx(); } catch (e) {                    // redirection pas écrite (disque plein) : on remet l'ancien nom, sinon le clip était perdu à la fermeture
-              await fsp.rename(path.join(MEDIA, f), path.join(MEDIA, name)); idx.alias = JSON.parse(before); if (idx.media[f]) { idx.media[name] = idx.media[f]; delete idx.media[f]; } opt.rename(f, name);
+              await fsp.rename(path.join(MEDIA, f), path.join(MEDIA, name)); idx.alias = JSON.parse(before); idx.media = moved(idx.media, f, name); opt.rename(f, name);
               throw new Error(fsMessage(e, DATA), { cause: e });
             }
             return f;      // tout de suite sur le disque : l'application peut se fermer juste après
@@ -759,7 +765,7 @@ export function startServer(opts = {}) {
           if (final !== name && !same && fs.existsSync(path.join(PRES, final))) return send(res, 409, { error: 'Un PowerPoint porte déjà ce nom' });
           await fsp.rename(path.join(PRES, name), path.join(PRES, final));
           await fsp.rename(path.join(PRES, '.vignettes', name + '.png'), path.join(PRES, '.vignettes', final + '.png')).catch(() => {});
-          if (final !== name) { for (const [k, v] of Object.entries(idx.pptAlias)) if (v === name) idx.pptAlias[k] = final; idx.pptAlias[name] = final; delete idx.pptAlias[final]; if (idx.ppt[name]) { idx.ppt[final] = idx.ppt[name]; delete idx.ppt[name]; } await flushIdx().catch(() => {}); }
+          if (final !== name) { idx.pptAlias = redirect(idx.pptAlias, name, final); idx.ppt = moved(idx.ppt, name, final); await flushIdx().catch(() => {}); }
           return send(res, 200, { ok: true, name: final });
         }
         if (kind === 'doc') {                                        // le dossier (id) ne bouge pas : seul le nom affiché change

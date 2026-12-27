@@ -18,7 +18,7 @@ const images = (file, map) => String(ff('-i', file, '-map', map, '-c', 'copy', '
 
 for (const [nom, flags] of [['positions absolues', ['-movflags', 'frag_keyframe+empty_moov']], ['positions relatives', ['-movflags', 'frag_keyframe+empty_moov+default_base_moof']]]) {
   test(`vidéo en morceaux (${nom}) : sommaire ajouté, mêmes images, même son, fichier intact`, async () => {
-    const file = make('m.mp4', flags), avant = fs.readFileSync(file), m = await planOf(file, fs.statSync(file)); assert.ok(m, 'reconnue');
+    const file = make('m.mp4', flags), avant = fs.readFileSync(file), fd = fs.openSync(file, 'r'), st = fs.fstatSync(fd); fs.closeSync(fd); const m = await planOf(file, st); assert.ok(m, 'reconnue');
     assert.equal(m.add.length, 2 * (40 + 12 * 20), 'un sommaire par piste, un morceau par seconde'); assert.equal(m.fix.length > 0, nom === 'positions absolues');
     let t = 0; for (let i = 0; i < 20; i++) t += m.add.readUInt32BE(44 + 12 * i); assert.ok(Math.abs(t / m.add.readUInt32BE(16) - 20) < 0.04, 'durée exacte à une image près');
     const v = await plein(file, m); assert.equal(v.length, m.size); fs.writeFileSync(f('v.mp4'), v);
